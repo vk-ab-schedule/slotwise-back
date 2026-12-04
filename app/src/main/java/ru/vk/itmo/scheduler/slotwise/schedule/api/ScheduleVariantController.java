@@ -18,7 +18,6 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import ru.vk.itmo.scheduler.slotwise.auth.AccountPrincipal;
 import ru.vk.itmo.scheduler.slotwise.common.api.ApiPaths;
-import ru.vk.itmo.scheduler.slotwise.common.api.ContractStub;
 import ru.vk.itmo.scheduler.slotwise.common.api.PageResponse;
 import ru.vk.itmo.scheduler.slotwise.schedule.VariantService;
 import ru.vk.itmo.scheduler.slotwise.schedule.api.dto.AssignmentCandidate;
@@ -71,8 +70,9 @@ public class ScheduleVariantController {
                     + "from the session pool when the event requires one. Returns an empty list if no pair is "
                     + "feasible. The query does not change the variant. Inaccessible variants and unknown events return 404.")
     public List<AssignmentCandidate> listAssignmentCandidates(@PathVariable("id") @Min(1) long id,
-                                                               @PathVariable("eventId") @Min(1) long eventId) {
-        throw ContractStub.notImplemented();
+                                                               @PathVariable("eventId") @Min(1) long eventId,
+                                                               @AuthenticationPrincipal AccountPrincipal organizer) {
+        return variants.candidates(id, eventId, organizer.getAccountId());
     }
 
     @PatchMapping(ApiPaths.VARIANTS + "/{id}/assignments/{eventId}")

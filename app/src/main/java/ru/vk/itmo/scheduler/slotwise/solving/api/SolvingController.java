@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import ru.vk.itmo.scheduler.slotwise.auth.AccountPrincipal;
@@ -20,6 +21,8 @@ import ru.vk.itmo.scheduler.slotwise.common.api.ApiPaths;
 import ru.vk.itmo.scheduler.slotwise.solving.SolvingService;
 import ru.vk.itmo.scheduler.slotwise.solving.api.dto.PrecheckRequest;
 import ru.vk.itmo.scheduler.slotwise.solving.api.dto.PrecheckResponse;
+import ru.vk.itmo.scheduler.slotwise.solving.api.dto.RescheduleAffectedResponse;
+import ru.vk.itmo.scheduler.slotwise.solving.api.dto.RescheduleRequest;
 import ru.vk.itmo.scheduler.slotwise.solving.api.dto.SolveRequest;
 import ru.vk.itmo.scheduler.slotwise.solving.api.dto.SolverDescriptorResponse;
 import ru.vk.itmo.scheduler.slotwise.solving.api.dto.SolverJobResponse;
@@ -89,5 +92,36 @@ public class SolvingController {
     public SolverJobResponse getSolverJob(@PathVariable("id") @Min(1) long id,
                                           @AuthenticationPrincipal AccountPrincipal organizer) {
         return solving.job(id, organizer.getAccountId());
+    }
+
+    @GetMapping(ApiPaths.VARIANTS + "/{id}/reschedule/affected")
+    @Operation(operationId = "getRescheduleAffected", summary = "Preview events affected by partial rescheduling",
+            description = "ORGANIZER owner only; inaccessible variants return 404. Compares the variant against "
+                    + "current session data and reports events that must be re-placed (unassigned, newly added, "
+                    + "violating hard constraints, or explicitly requested via eventIds), events that stay pinned, "
+                    + "detected hard violations, and any conflicts on locked events that must be unlocked first. "
+                    + "Does not modify data or start a job.")
+    public RescheduleAffectedResponse getRescheduleAffected(
+            @PathVariable("id") @Min(1) long id,
+            @RequestParam(name = "eventIds", required = false) List<@Min(1) Long> eventIds,
+            @AuthenticationPrincipal AccountPrincipal organizer) {
+        return solving.rescheduleAffected(id, organizer.getAccountId(), eventIds == null ? List.of() : eventIds);
+    }
+
+    @PostMapping(ApiPaths.VARIANTS + "/{id}/reschedule")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    @Operation(operationId = "rescheduleVariant", summary = "Queue a partial rescheduling calculation",
+            description = "ORGANIZER owner only; inaccessible variants return 404. In PARTIAL mode all unaffected "
+                    + "assignments stay pinned (H9) while affected, unassigned and explicitly requested events are "
+                    + "re-placed; only originally locked events stay locked in the resulting draft. Checks "
+                    + "expectedInputVersion (409 STALE_INPUT_VERSION), algorithm availability (409 SOLVER_UNAVAILABLE), "
+                    + "and locked conflicts (409 PINNED_CONFLICT with issues). Returns an active or matching completed "
+                    + "job, or queues a new one. Poll getSolverJob for progress; the base variant is not modified.")
+    public SolverJobResponse rescheduleVariant(@PathVariable("id") @Min(1) long id,
+                                               @Valid @RequestBody RescheduleRequest request,
+                                               @AuthenticationPrincipal AccountPrincipal organizer) {
+        long user = organizer.getAccountId();
+        long job = solving.reschedule(id, user, request);
+        return solving.job(job, user);
     }
 }
