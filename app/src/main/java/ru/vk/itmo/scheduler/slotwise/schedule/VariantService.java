@@ -14,11 +14,14 @@ import ru.vk.itmo.scheduler.slotwise.common.api.PageResponse;
 import ru.vk.itmo.scheduler.slotwise.domain.Assignment;
 import ru.vk.itmo.scheduler.slotwise.domain.Event;
 import ru.vk.itmo.scheduler.slotwise.domain.Problem;
+import ru.vk.itmo.scheduler.slotwise.domain.TimeGrid;
+import ru.vk.itmo.scheduler.slotwise.domain.reschedule.PlacementCandidates;
 import ru.vk.itmo.scheduler.slotwise.domain.validation.ScheduleValidator;
 import ru.vk.itmo.scheduler.slotwise.domain.validation.Validation;
 import ru.vk.itmo.scheduler.slotwise.eventtype.EventFormat;
 import ru.vk.itmo.scheduler.slotwise.eventtype.ParticipantRole;
 import ru.vk.itmo.scheduler.slotwise.planning.PlanningSessionRepository;
+import ru.vk.itmo.scheduler.slotwise.schedule.api.dto.AssignmentCandidate;
 import ru.vk.itmo.scheduler.slotwise.schedule.api.dto.AssignmentResponse;
 import ru.vk.itmo.scheduler.slotwise.schedule.api.dto.AssignmentUpdateRequest;
 import ru.vk.itmo.scheduler.slotwise.schedule.api.dto.AssignmentUpdateResponse;
@@ -136,6 +139,60 @@ public class VariantService {
         var checked = checkAssignments(problem, assignments, null, "INVALID_SAVED_PLACEMENT");
         var metrics = editMetrics(header, problem, checked).withUnassignedEvents(unassignedCount(assignments));
         return response(header, assignments, metrics, checked.issues());
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public List<AssignmentCandidate> candidates(long variantId, long eventId, long user) {
+        var header = ownHeader(variantId, user);
+        var assignments = readAssignments(header);
+        var missing = missingAssignments(header);
+        var current = assignments.stream().filter(a -> a.eventId() == eventId).findFirst()
+                .or(() -> missing.stream().filter(a -> a.eventId() == eventId).findFirst())
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "ASSIGNMENT_NOT_FOUND",
+                        "Событие не найдено в варианте"));
+        var problem = problems.load(sessions.findById(header.sessionId()).orElseThrow());
+        var events = problem.events().stream().collect(Collectors.toMap(Event::id, Function.identity()));
+        if (!events.containsKey(eventId)) {
+            return List.of();
+        }
+        var grid = problem.grid();
+        long slotSeconds = grid.slotMinutes() * 60L;
+        var others = new ArrayList<Assignment>();
+        for (var row : assignments) {
+            if (row.eventId() != eventId) {
+                var parsed = toDomainAssignment(row, grid, slotSeconds, events);
+                if (parsed != null) {
+                    others.add(parsed);
+                }
+            }
+        }
+        Assignment existing = toDomainAssignment(current, grid, slotSeconds, events);
+        return PlacementCandidates.find(problem, others, eventId, existing).stream()
+                .map(c -> new AssignmentCandidate(grid.toInstant(c.start()), c.roomId()))
+                .toList();
+    }
+
+    private static Assignment toDomainAssignment(AssignmentResponse row, TimeGrid grid,
+                                                 long slotSeconds, Map<Long, Event> events) {
+        if (row.status() != AssignmentStatus.ASSIGNED || row.room() == null) {
+            return null;
+        }
+        var event = events.get(row.eventId());
+        var offset = Duration.between(grid.origin(), row.startsAt());
+        long start = offset.toSeconds() / slotSeconds;
+        if (event == null || offset.isNegative() || offset.getNano() != 0 || offset.toSeconds() % slotSeconds != 0
+                || start + event.duration() > grid.slotCount()
+                || !grid.toInstant((int) start + event.duration()).equals(row.endsAt())) {
+            return null;
+        }
+        var members = row.commissionMembers().stream().map(ScheduleCommissionMemberResponse::accountId).toList();
+        var chairs = row.commissionMembers().stream().filter(ScheduleCommissionMemberResponse::chair)
+                .mapToLong(ScheduleCommissionMemberResponse::accountId).toArray();
+        if (chairs.length > 1) {
+            return null;
+        }
+        var chair = chairs.length == 0 ? OptionalLong.empty() : OptionalLong.of(chairs[0]);
+        return new Assignment(row.eventId(), (int) start, row.room().id(), members, chair);
     }
 
     /**

@@ -37,20 +37,38 @@ class SolvingScheduleContractTests extends ApiContractTestBase {
     private static final String PUBLISH = """
             {"expectedVersion":0,"confirmUnassigned":false,"confirmStaleData":false}
             """;
+    private static final String RESCHEDULE = """
+            {"expectedInputVersion":0,"mode":"PARTIAL","algorithm":"CP_SAT","timeLimitSeconds":1,"seed":7,"eventIds":[]}
+            """;
 
-    static Stream<MockHttpServletRequestBuilder> validRequests() {
-        return Stream.of(
-                get("/api/variants/1/assignments/2/candidates"));
+    @Test
+    void candidatesAndRescheduleContractsAcceptValidRequests() throws Exception {
+        mvc.perform(get("/api/variants/1/assignments/2/candidates"))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/variants/1/reschedule/affected"))
+                .andExpect(status().isOk());
+        mvc.perform(post("/api/variants/1/reschedule").contentType(MediaType.APPLICATION_JSON).content(RESCHEDULE))
+                .andExpect(status().isAccepted());
+    }
+
+    static Stream<String> invalidRescheduleRequests() {
+        return Stream.of("{}",
+                RESCHEDULE.replace("\"expectedInputVersion\":0", "\"expectedInputVersion\":-1"),
+                RESCHEDULE.replace("\"mode\":\"PARTIAL\"", "\"mode\":null"),
+                RESCHEDULE.replace("\"mode\":\"PARTIAL\"", "\"mode\":\"UNKNOWN\""),
+                RESCHEDULE.replace("\"algorithm\":\"CP_SAT\"", "\"algorithm\":null"),
+                RESCHEDULE.replace("\"timeLimitSeconds\":1", "\"timeLimitSeconds\":0"),
+                RESCHEDULE.replace("\"timeLimitSeconds\":1", "\"timeLimitSeconds\":301"),
+                RESCHEDULE.replace("\"seed\":7", "\"seed\":null"),
+                RESCHEDULE.replace("\"eventIds\":[]", "\"eventIds\":[0]"),
+                RESCHEDULE.replace("\"eventIds\":[]", "\"eventIds\":[null]"));
     }
 
     @ParameterizedTest
-    @MethodSource("validRequests")
-    void validContractsReturnAnHonest501Problem(MockHttpServletRequestBuilder request) throws Exception {
-        mvc.perform(request.contentType(MediaType.APPLICATION_JSON))
-                .andExpect(status().isNotImplemented())
-                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
-                .andExpect(jsonPath("$.status").value(501))
-                .andExpect(jsonPath("$.code").value("NOT_IMPLEMENTED"));
+    @MethodSource("invalidRescheduleRequests")
+    void rescheduleRejectsMissingOrOutOfRangeParameters(String body) throws Exception {
+        mvc.perform(post("/api/variants/1/reschedule").contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isBadRequest());
     }
 
     @ParameterizedTest
@@ -111,6 +129,10 @@ class SolvingScheduleContractTests extends ApiContractTestBase {
                 post("/api/sessions/-1/solve").content(SOLVE),
                 patch("/api/variants/0/assignments/2").content(ASSIGNMENT),
                 patch("/api/variants/1/assignments/0").content(ASSIGNMENT),
+                get("/api/variants/0/assignments/2/candidates"),
+                get("/api/variants/1/assignments/0/candidates"),
+                get("/api/variants/0/reschedule/affected"),
+                post("/api/variants/0/reschedule").content(RESCHEDULE),
                 post("/api/variants/0/publish").content(PUBLISH));
     }
 
@@ -182,7 +204,12 @@ class SolvingScheduleContractTests extends ApiContractTestBase {
                 .andExpect(jsonPath("$.paths['/api/variants/{id}/assignments/{eventId}'].patch.responses['422'].content['application/problem+json'].schema['$ref']")
                         .value("#/components/schemas/ApiProblem"))
                 .andExpect(jsonPath("$.paths['/api/variants/{id}/publish'].post.responses['200'].content['application/json'].schema['$ref']")
-                        .value("#/components/schemas/VariantResponse"));
+                        .value("#/components/schemas/VariantResponse"))
+                .andExpect(jsonPath("$.paths['/api/variants/{id}/assignments/{eventId}/candidates'].get.responses['501']").doesNotExist())
+                .andExpect(jsonPath("$.paths['/api/variants/{id}/reschedule/affected'].get.operationId").value("getRescheduleAffected"))
+                .andExpect(jsonPath("$.paths['/api/variants/{id}/reschedule'].post.operationId").value("rescheduleVariant"))
+                .andExpect(jsonPath("$.paths['/api/variants/{id}/reschedule'].post.responses['202'].content['application/json'].schema['$ref']")
+                        .value("#/components/schemas/SolverJobResponse"));
     }
 
     @Test
