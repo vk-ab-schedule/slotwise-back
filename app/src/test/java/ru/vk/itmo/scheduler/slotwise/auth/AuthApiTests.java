@@ -187,11 +187,24 @@ class AuthApiTests {
     void firstAdministratorIsCreatedFromProperties() throws Exception {
         String hash = jdbc.queryForObject(
                 "select password_hash from slotwise.account where email = ? and role = 'ADMIN'", String.class, ADMIN_EMAIL);
-        assertThat(hash).startsWith("{bcrypt}");
+        assertThat(hash).startsWith("{bcrypt-sha256}");
 
         Cookie session = login(ADMIN_EMAIL, ADMIN_PASSWORD);
         mvc.perform(get("/api/auth/me").cookie(session))
                 .andExpect(jsonPath("$.role").value("ADMIN"));
+    }
+
+    @Test
+    void legacyBcryptHashStillLogsInAndRejectsOverlongPasswordAsBadCredentials() throws Exception {
+        String legacyHash = "{bcrypt}$2a$10$QvjLeKmVYdg3ZIuomgvAhuiziwwWWJyHCgP9EEcRZpt2OubAv6AUG";
+        long id = jdbc.queryForObject("""
+                insert into slotwise.account(email, password_hash, first_name, last_name, role, enabled)
+                values (?, ?, 'Legacy', 'User', 'STUDENT', true) returning id
+                """, Long.class, UUID.randomUUID() + "@example.org", legacyHash);
+        String email = emailOf(id);
+
+        login(email, "demo-password");
+        expectLoginError(email, "я".repeat(40), "BAD_CREDENTIALS");
     }
 
     @Test

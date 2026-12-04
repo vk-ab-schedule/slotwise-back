@@ -18,7 +18,7 @@ public record UniversityImportAccount(
         @NotBlank @Size(max = 64) String timeZone,
         @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
         @Schema(accessMode = Schema.AccessMode.WRITE_ONLY,
-                description = "Spring {bcrypt} hash. Unsupported hashes are reported for the individual account. "
+                description = "Spring {bcrypt} or {bcrypt-sha256} hash. Unsupported hashes are reported for the individual account. "
                         + "Omit to create an account without login or keep its existing hash.")
         String passwordHash) {
     @Override

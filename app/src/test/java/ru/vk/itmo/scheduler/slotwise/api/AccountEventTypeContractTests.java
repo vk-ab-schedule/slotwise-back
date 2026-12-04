@@ -70,7 +70,7 @@ class AccountEventTypeContractTests extends ApiContractTestBase {
                 Arguments.of("PUT", "/api/admin/accounts/1/role", "{\"expectedVersion\":0,\"role\":\"ADMIN\"}", HttpStatus.OK),
                 Arguments.of("PUT", "/api/admin/accounts/1/enabled", "{\"expectedVersion\":0,\"enabled\":false}", HttpStatus.OK),
                 Arguments.of("PUT", "/api/admin/accounts/1/password",
-                        "{\"expectedVersion\":0,\"password\":\"" + "x".repeat(72) + "\"}", HttpStatus.NO_CONTENT),
+                        "{\"expectedVersion\":0,\"password\":\"" + "x".repeat(128) + "\"}", HttpStatus.NO_CONTENT),
                 Arguments.of("GET", "/api/event-types", null, HttpStatus.OK),
                 Arguments.of("POST", "/api/event-types", CREATE_EVENT_TYPE, HttpStatus.NOT_IMPLEMENTED),
                 Arguments.of("PUT", "/api/event-types/1", UPDATE_EVENT_TYPE, HttpStatus.NOT_IMPLEMENTED),
@@ -189,7 +189,7 @@ class AccountEventTypeContractTests extends ApiContractTestBase {
                 Arguments.of("password", "{\"expectedVersion\":0,\"password\":null}"),
                 Arguments.of("password", "{\"expectedVersion\":0,\"password\":\" \"}"),
                 Arguments.of("password", "{\"expectedVersion\":0,\"password\":\"1234567\"}"),
-                Arguments.of("password", "{\"expectedVersion\":0,\"password\":\"" + "x".repeat(73) + "\"}"));
+                Arguments.of("password", "{\"expectedVersion\":0,\"password\":\"" + "x".repeat(129) + "\"}"));
     }
 
     @ParameterizedTest(name = "template rejects {0}")
@@ -273,7 +273,7 @@ class AccountEventTypeContractTests extends ApiContractTestBase {
                 .andExpect(jsonPath("$.components.schemas.CreateAccountRequest.properties.passwordHash").doesNotExist())
                 .andExpect(jsonPath("$.components.schemas.CreateAccountRequest.properties.password").doesNotExist())
                 .andExpect(jsonPath("$.components.schemas.SetAccountPasswordRequest.properties.password.writeOnly").value(true))
-                .andExpect(jsonPath("$.components.schemas.SetAccountPasswordRequest.properties.password.maxLength").value(72))
+                .andExpect(jsonPath("$.components.schemas.SetAccountPasswordRequest.properties.password.maxLength").value(128))
                 .andExpect(jsonPath("$.components.schemas.SetAccountPasswordRequest.properties.password.minLength").value(8))
                 .andExpect(jsonPath("$.components.schemas.CreateEventTypeRequest.properties.defaultDurationMinutes.multipleOf").value(5))
                 .andExpect(jsonPath("$.components.schemas.UpdateEventTypeRequest.properties.defaultDurationMinutes.multipleOf").value(5))
