@@ -51,7 +51,7 @@ import java.util.stream.Collectors;
 @Service
 public class ImportService {
     private static final Pattern BCRYPT_HASH =
-            Pattern.compile("\\{bcrypt}\\$2[aby]\\$(0[4-9]|[12][0-9]|3[01])\\$[./A-Za-z0-9]{53}");
+            Pattern.compile("\\{(?:bcrypt|bcrypt-sha256)}\\$2[aby]\\$(0[4-9]|[12][0-9]|3[01])\\$[./A-Za-z0-9]{53}");
     private static final Set<String> TIME_ZONES = Set.copyOf(ZoneId.getAvailableZoneIds());
     private static final Instant EARLIEST_TIMETABLE_TIME = Instant.parse("0001-01-01T00:00:00Z");
     private static final Instant LATEST_TIMETABLE_TIME = Instant.parse("+10000-01-01T00:00:00Z");

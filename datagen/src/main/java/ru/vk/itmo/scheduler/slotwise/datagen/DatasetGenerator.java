@@ -33,8 +33,8 @@ import java.util.random.RandomGeneratorFactory;
  */
 public final class DatasetGenerator {
     public static final String DEMO_PASSWORD = "demo-password";
-    /** Precomputed: bcrypt itself lives in Spring Security, which datagen may not depend on. */
-    static final String DEMO_PASSWORD_HASH = "{bcrypt}$2a$10$QvjLeKmVYdg3ZIuomgvAhuiziwwWWJyHCgP9EEcRZpt2OubAv6AUG";
+    /** Precomputed bcrypt(base64(sha256(DEMO_PASSWORD))): datagen may not depend on Spring Security. */
+    static final String DEMO_PASSWORD_HASH = "{bcrypt-sha256}$2a$10$I4xiOUVnetmJ1S1b7btat.NpsEXzqqzab7h97/Vi744dW0.aJAtOW";
 
     private static final ZoneId ZONE = ZoneId.of("Europe/Moscow");
     /** A Monday of a June exam session. */
