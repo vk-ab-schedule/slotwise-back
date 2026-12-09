@@ -16,7 +16,8 @@ import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.annotation.web.configurers.RequestCacheConfigurer;
 import org.springframework.security.core.userdetails.UserDetailsService;
-import org.springframework.security.crypto.factory.PasswordEncoderFactories;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.password.DelegatingPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.logout.HttpStatusReturningLogoutSuccessHandler;
@@ -27,6 +28,9 @@ import org.springframework.security.web.context.SecurityContextRepository;
 import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
 import org.springframework.security.web.csrf.CsrfTokenRepository;
 import org.springframework.web.servlet.HandlerExceptionResolver;
+
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
 
 /**
  * Session-based security for the SPA (D-04): the session id lives in an HttpOnly cookie,
@@ -84,7 +88,24 @@ class SecurityConfig {
 
     @Bean
     PasswordEncoder passwordEncoder() {
-        return PasswordEncoderFactories.createDelegatingPasswordEncoder();
+        var bcrypt = new BCryptPasswordEncoder();
+        // Legacy {bcrypt} hashes stay readable for imported accounts; reject >72 UTF-8 bytes as mismatch instead of 500.
+        PasswordEncoder legacyBcrypt = new PasswordEncoder() {
+            @Override
+            public String encode(CharSequence rawPassword) {
+                return bcrypt.encode(rawPassword);
+            }
+
+            @Override
+            public boolean matches(CharSequence rawPassword, String encodedPassword) {
+                return rawPassword != null
+                        && rawPassword.toString().getBytes(StandardCharsets.UTF_8).length <= 72
+                        && bcrypt.matches(rawPassword, encodedPassword);
+            }
+        };
+        return new DelegatingPasswordEncoder("bcrypt-sha256", Map.of(
+                "bcrypt-sha256", new Sha256BCryptPasswordEncoder(),
+                "bcrypt", legacyBcrypt));
     }
 
     @Bean

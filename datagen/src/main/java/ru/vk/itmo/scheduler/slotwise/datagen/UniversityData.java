@@ -34,7 +34,7 @@ public record UniversityData(
     }
 
     /**
-     * @param passwordHash Spring {@code {bcrypt}} hash of {@link DatasetGenerator#DEMO_PASSWORD}
+     * @param passwordHash Spring {@code {bcrypt-sha256}} hash of {@link DatasetGenerator#DEMO_PASSWORD}
      */
     public record Account(String externalId, String email, String lastName, String firstName, String patronymic,
                           Role role, String timeZone, String passwordHash) {

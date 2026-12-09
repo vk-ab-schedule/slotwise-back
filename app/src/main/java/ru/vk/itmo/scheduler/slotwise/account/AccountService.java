@@ -26,10 +26,8 @@ import ru.vk.itmo.scheduler.slotwise.account.api.dto.SetAccountPasswordRequest;
 import ru.vk.itmo.scheduler.slotwise.account.api.dto.SetAccountRoleRequest;
 import ru.vk.itmo.scheduler.slotwise.account.api.dto.UpdateAccountRequest;
 import ru.vk.itmo.scheduler.slotwise.common.ApiException;
-import ru.vk.itmo.scheduler.slotwise.common.api.FieldViolation;
 import ru.vk.itmo.scheduler.slotwise.common.api.PageResponse;
 
-import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -131,11 +129,6 @@ public class AccountService {
     }
 
     public void setPassword(long id, long actorId, String actorSessionId, SetAccountPasswordRequest request) {
-        if (request.password().getBytes(StandardCharsets.UTF_8).length > SetAccountPasswordRequest.MAX_UTF8_BYTES) {
-            String message = "Пароль слишком длинный.";
-            throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", message,
-                    Map.of("fieldErrors", List.of(new FieldViolation("password", message))));
-        }
         var account = account(id, request.expectedVersion());
         account.setPasswordHash(passwordEncoder.encode(request.password()));
         accounts.saveAndFlush(account);
