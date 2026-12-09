@@ -33,6 +33,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -72,10 +73,16 @@ public class SolverJobRunner {
     }
 
     /**
-     * @param problem the input with the pins and the baseline of the base variant, if any
+     * @param problem        the input with the pins and the baseline of the base variant, if any
+     * @param lockedEventIds events persisted as locked in the resulting draft (may be narrower than {@code problem.pinned()} during partial rescheduling)
      */
     public record Run(long jobId, long sessionId, long snapshotId, Long baseVariantId, SolverAlgorithm algorithm,
-                      Problem problem, SolveParams params) {
+                      Problem problem, Set<Long> lockedEventIds, SolveParams params) {
+        public Run(long jobId, long sessionId, long snapshotId, Long baseVariantId, SolverAlgorithm algorithm,
+                   Problem problem, SolveParams params) {
+            this(jobId, sessionId, snapshotId, baseVariantId, algorithm, problem,
+                    problem.pinned().stream().map(Assignment::eventId).collect(Collectors.toSet()), params);
+        }
     }
 
     static boolean available(SolverAlgorithm algorithm) {
@@ -150,8 +157,7 @@ public class SolverJobRunner {
                     var metrics = ScheduleMetrics.of(validation, run.problem().weights(),
                             SolveStatus.valueOf(result.status().name()), result.elapsed().toMillis(), result.penaltyBound());
                     long draftId = variants.saveDraft(new VariantStore.Draft(run.sessionId(), run.snapshotId(), run.jobId(),
-                            run.baseVariantId(), run.problem(), result.assignments(),
-                            run.problem().pinned().stream().map(Assignment::eventId).collect(Collectors.toSet()),
+                            run.baseVariantId(), run.problem(), result.assignments(), run.lockedEventIds(),
                             metrics, explanations(run.problem())));
                     job.setCompletedResult(json.writeValueAsString(new SolverJobEntity.CompletedResult(draftId,
                             metrics.solveStatus(), metrics.unassignedEvents(), metrics.penalty(),

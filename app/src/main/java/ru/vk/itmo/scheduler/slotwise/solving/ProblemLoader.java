@@ -136,6 +136,10 @@ public class ProblemLoader {
                 .build();
     }
 
+    record BaseAssignments(List<Assignment> valid, Set<Long> lockedEventIds,
+                           List<ApiIssue> invalidLockIssues, List<ApiIssue> invalidPlacementIssues) {
+    }
+
     /**
      * The problem with a variant of the session as the baseline for S5, its locked assignments pinned (H9).
      * Outdated assignments are left out when the caller is inspecting or editing an existing variant.
@@ -145,6 +149,28 @@ public class ProblemLoader {
     }
 
     Problem withBaseline(Problem problem, long variantId, boolean validateLocks) {
+        var base = loadBaseAssignments(problem, variantId);
+        var pinned = base.valid().stream()
+                .filter(assignment -> base.lockedEventIds().contains(assignment.eventId()))
+                .toList();
+        var pinConflicts = new ArrayList<ApiIssue>();
+        if (validateLocks) {
+            pinConflicts.addAll(base.invalidLockIssues());
+            if (!pinned.isEmpty()) {
+                ScheduleValidator.validate(problem, pinned).violations().forEach(violation ->
+                        pinConflicts.add(new ApiIssue("PINNED_CONFLICT", violation.message(), IssueSeverity.ERROR,
+                                violation.eventIds(), violation.personIds(), violation.roomIds())));
+            }
+        }
+        if (!pinConflicts.isEmpty()) {
+            throw new ApiException(HttpStatus.CONFLICT, "PINNED_CONFLICT",
+                    "Проверьте зафиксированные назначения и исправьте конфликт перед запуском расчёта",
+                    Map.of("issues", pinConflicts));
+        }
+        return problem.toBuilder().pinned(pinned).baseline(base.valid()).build();
+    }
+
+    BaseAssignments loadBaseAssignments(Problem problem, long variantId) {
         var params = Map.of("variant", variantId);
         var members = new HashMap<Long, List<Long>>();
         var chairs = new HashMap<Long, Long>();
@@ -163,9 +189,10 @@ public class ProblemLoader {
         Set<Long> canChair = problem.commissionPool().stream().filter(CommissionCandidate::canChair)
                 .map(CommissionCandidate::personId).collect(Collectors.toSet());
         var grid = problem.grid();
-        var baseline = new ArrayList<Assignment>();
-        var pinned = new ArrayList<Assignment>();
-        var pinConflicts = new ArrayList<ApiIssue>();
+        var valid = new ArrayList<Assignment>();
+        var lockedEventIds = new HashSet<Long>();
+        var invalidLockIssues = new ArrayList<ApiIssue>();
+        var invalidPlacementIssues = new ArrayList<ApiIssue>();
         long slotSeconds = SLOT_MINUTES * 60L;
         jdbc.query("""
                 select event_id, starts_at, room_id, locked, ends_at from slotwise.assignment
@@ -184,38 +211,48 @@ public class ProblemLoader {
                     || chair != null && !canChair.contains(chair) || offset.isNegative()
                     || offset.getNano() != 0 || offset.getSeconds() % slotSeconds != 0
                     || start + problem.event(event).duration() > grid.slotCount()) {
-                if (locked && validateLocks) {
-                    pinConflicts.add(new ApiIssue("PINNED_CONFLICT",
+                if (locked) {
+                    invalidLockIssues.add(new ApiIssue("PINNED_CONFLICT",
                             "Зафиксированное назначение не соответствует текущему периоду или составу сессии",
+                            IssueSeverity.ERROR, List.of(event), List.of(), List.of(room)));
+                }
+                if (events.contains(event)) {
+                    invalidPlacementIssues.add(new ApiIssue("INVALID_SAVED_PLACEMENT",
+                            "Назначение не соответствует текущему периоду или составу сессии",
                             IssueSeverity.ERROR, List.of(event), List.of(), List.of(room)));
                 }
                 return;
             }
-            if (locked && validateLocks && !startsAt.plusSeconds(problem.event(event).duration() * slotSeconds)
+            if (!startsAt.plusSeconds(problem.event(event).duration() * slotSeconds)
                     .equals(rs.getTimestamp(5).toInstant())) {
-                pinConflicts.add(new ApiIssue("PINNED_CONFLICT",
-                        "Длительность события изменилась и больше не совпадает с зафиксированным интервалом",
+                if (locked) {
+                    invalidLockIssues.add(new ApiIssue("PINNED_CONFLICT",
+                            "Длительность события изменилась и больше не совпадает с зафиксированным интервалом",
+                            IssueSeverity.ERROR, List.of(event), List.of(), List.of(room)));
+                }
+                invalidPlacementIssues.add(new ApiIssue("INVALID_SAVED_PLACEMENT",
+                        "Длительность события изменилась и больше не совпадает с сохранённым интервалом",
                         IssueSeverity.ERROR, List.of(event), List.of(), List.of(room)));
                 return;
             }
-            var assignment = new Assignment(event, (int) start, room, commission,
-                    chair == null ? OptionalLong.empty() : OptionalLong.of(chair));
-            baseline.add(assignment);
+            valid.add(new Assignment(event, (int) start, room, commission,
+                    chair == null ? OptionalLong.empty() : OptionalLong.of(chair)));
             if (locked) {
-                pinned.add(assignment);
+                lockedEventIds.add(event);
             }
         });
-        if (validateLocks && !pinned.isEmpty()) {
-            ScheduleValidator.validate(problem, pinned).violations().forEach(violation ->
-                    pinConflicts.add(new ApiIssue("PINNED_CONFLICT", violation.message(), IssueSeverity.ERROR,
-                            violation.eventIds(), violation.personIds(), violation.roomIds())));
-        }
-        if (!pinConflicts.isEmpty()) {
-            throw new ApiException(HttpStatus.CONFLICT, "PINNED_CONFLICT",
-                    "Проверьте зафиксированные назначения и исправьте конфликт перед запуском расчёта",
-                    Map.of("issues", pinConflicts));
-        }
-        return problem.toBuilder().pinned(pinned).baseline(baseline).build();
+        return new BaseAssignments(List.copyOf(valid), Set.copyOf(lockedEventIds),
+                List.copyOf(invalidLockIssues), List.copyOf(invalidPlacementIssues));
+    }
+
+    Optional<Long> findOwnedVariantSession(long variantId, long organizerId) {
+        return jdbc.query("""
+                select v.planning_session_id
+                from slotwise.schedule_variant v
+                join slotwise.planning_session s on s.id = v.planning_session_id
+                where v.id = :variant and s.organizer_id = :organizer
+                """, Map.of("variant", variantId, "organizer", organizerId), (rs, row) -> rs.getLong(1))
+                .stream().findFirst();
     }
 
     /** Locks the version row until the caller has loaded the baseline assignments. */
