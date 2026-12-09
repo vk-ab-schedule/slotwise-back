@@ -25,6 +25,7 @@ import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -38,6 +39,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -136,6 +138,53 @@ class SolveApiTests {
                 + "where schedule_variant_id = ? and status = 'UNASSIGNED'", String.class,
                 JsonPath.<Number>read(done, "$.resultId").longValue());
         assertThat(explanation).contains("NO_ROOM");
+    }
+
+    @Test
+    void cpSatReturnsAVerifiedEquipmentSuggestionWithoutChangingTheVariant() throws Exception {
+        long consultation = f.consultation(true);
+        f.needsEquipment(consultation, "Проектор");
+
+        var done = awaitCompletion(jobId(solve("CP_SAT", 0, null)));
+        long variant = JsonPath.<Number>read(done, "$.resultId").longValue();
+        assertThat(JsonPath.<Integer>read(done, "$.quality.unassignedEvents")).isEqualTo(1);
+
+        var response = mvc.perform(get("/api/variants/" + variant).cookie(organizer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.version").value(0))
+                .andExpect(jsonPath("$.assignments[0].status").value("UNASSIGNED"))
+                .andExpect(jsonPath("$.assignments[0].room").isEmpty())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(JsonPath.<List<String>>read(response, "$.assignments[0].issues[*].code"))
+                .contains("NO_ROOM", "CPSAT_ADD_ROOM_EQUIPMENT");
+        assertThat(JsonPath.<List<Number>>read(response,
+                "$.assignments[0].issues[?(@.code == 'CPSAT_ADD_ROOM_EQUIPMENT')].roomIds[*]"))
+                .map(Number::longValue).containsExactly(f.room);
+        mvc.perform(get("/api/variants/" + variant).cookie(api.login(api.account("ORGANIZER"))))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void savingAnEditInvalidatesSuggestionsThatUsedAnotherAssignment() throws Exception {
+        long consultation = f.consultation(true);
+        f.needsEquipment(consultation, "Проектор");
+        long placed = f.consultation(true);
+        long variant = resultId(awaitCompletion(jobId(solve("CP_SAT", 0, null))));
+        String variantPath = "/api/variants/" + variant;
+        String suggestionPath = "$.assignments[?(@.eventId == %d)].issues[*].code".formatted(consultation);
+        var initial = mvc.perform(get(variantPath).cookie(organizer)).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(JsonPath.<List<String>>read(initial, suggestionPath)).contains("CPSAT_ADD_ROOM_EQUIPMENT");
+
+        mvc.perform(patch(variantPath + "/assignments/" + placed).param("dryRun", "false")
+                        .cookie(organizer).with(api.xsrf()).contentType(MediaType.APPLICATION_JSON).content("""
+                        {"expectedVariantVersion":0,"expectedAssignmentVersion":0,"status":"UNASSIGNED",
+                         "locked":false,"commissionMembers":[]}
+                        """))
+                .andExpect(status().isOk());
+        var edited = mvc.perform(get(variantPath).cookie(organizer)).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(JsonPath.<List<String>>read(edited, suggestionPath)).containsExactly("NO_ROOM");
     }
 
     @Test

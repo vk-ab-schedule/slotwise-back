@@ -38,3 +38,6 @@ out/
 .vscode/
 
 .DS_Store
+
+# Python virtual environment
+/.venv/

@@ -11,6 +11,7 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import ru.vk.itmo.scheduler.slotwise.common.api.ApiIssue;
+import ru.vk.itmo.scheduler.slotwise.common.api.IssueSeverity;
 import ru.vk.itmo.scheduler.slotwise.domain.Assignment;
 import ru.vk.itmo.scheduler.slotwise.domain.Problem;
 import ru.vk.itmo.scheduler.slotwise.domain.precheck.Prechecks;
@@ -21,18 +22,22 @@ import ru.vk.itmo.scheduler.slotwise.domain.solver.SolveResult;
 import ru.vk.itmo.scheduler.slotwise.domain.validation.ScheduleValidator;
 import ru.vk.itmo.scheduler.slotwise.schedule.VariantStore;
 import ru.vk.itmo.scheduler.slotwise.schedule.api.dto.ScheduleMetrics;
+import ru.vk.itmo.scheduler.slotwise.solver.cpsat.CpsatExplanation;
 import ru.vk.itmo.scheduler.slotwise.solver.cpsat.CpsatSolver;
 import ru.vk.itmo.scheduler.slotwise.solver.greedy.GreedySolver;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -48,6 +53,10 @@ import java.util.stream.Collectors;
 @Slf4j
 @Component
 public class SolverJobRunner {
+
+    private static final Duration EXPLANATION_BUDGET = Duration.ofSeconds(2);
+    private static final DateTimeFormatter SESSION_TIME = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm");
+
     private static final Map<SolverAlgorithm, Supplier<SchedulingSolver>> SOLVERS = Map.of(
             SolverAlgorithm.GREEDY, GreedySolver::new,
             SolverAlgorithm.CP_SAT, () -> new CpsatSolver(new GreedySolver()));
@@ -139,6 +148,7 @@ public class SolverJobRunner {
                 job.setStartedAt(clock.instant());
             });
             var result = solve(run);
+            Map<Long, List<ApiIssue>> explanation = result.score().isPresent() ? explanations(run, result.assignments()) : Map.of();
             transaction.executeWithoutResult(status -> {
                 var job = jobs.findById(run.jobId()).orElseThrow();
                 if (result.score().isPresent()) {
@@ -152,7 +162,7 @@ public class SolverJobRunner {
                     long draftId = variants.saveDraft(new VariantStore.Draft(run.sessionId(), run.snapshotId(), run.jobId(),
                             run.baseVariantId(), run.problem(), result.assignments(),
                             run.problem().pinned().stream().map(Assignment::eventId).collect(Collectors.toSet()),
-                            metrics, explanations(run.problem())));
+                            metrics, explanation));
                     job.setCompletedResult(json.writeValueAsString(new SolverJobEntity.CompletedResult(draftId,
                             metrics.solveStatus(), metrics.unassignedEvents(), metrics.penalty(),
                             result.penaltyBound().isPresent() ? result.penaltyBound().getAsLong() : null)));
@@ -173,16 +183,80 @@ public class SolverJobRunner {
                 .solve(run.problem(), run.params(), best -> progress.put(run.jobId(), best));
     }
 
-    /**
-     * Basic reasons why events may stay unassigned (UX-13): the prechecks that mention them.
-     */
-    private static Map<Long, List<ApiIssue>> explanations(Problem problem) {
+    private static Map<Long, List<ApiIssue>> explanations(Run run, List<Assignment> assignments) {
+        var problem = run.problem();
+        var assigned = assignments.stream().map(Assignment::eventId).collect(Collectors.toSet());
+        if (assigned.size() == problem.events().size()) {
+            return Map.of();
+        }
         var result = new HashMap<Long, List<ApiIssue>>();
         for (var issue : Prechecks.run(problem)) {
-            issue.eventIds().forEach(event -> result.computeIfAbsent(event, id -> new ArrayList<>())
-                    .add(SolvingService.issue(issue)));
+            issue.eventIds().stream().filter(eventId -> !assigned.contains(eventId))
+                    .forEach(eventId -> result.computeIfAbsent(eventId, id -> new ArrayList<>())
+                            .add(SolvingService.issue(issue)));
+        }
+        if (run.algorithm() == SolverAlgorithm.CP_SAT) {
+            addVerifiedSuggestions(run, assignments, assigned, result);
         }
         return result;
+    }
+
+    private static void addVerifiedSuggestions(Run run, List<Assignment> assignments, Set<Long> assigned,
+                                               Map<Long, List<ApiIssue>> issues) {
+        var problem = run.problem();
+        long deadline = System.nanoTime() + EXPLANATION_BUDGET.toNanos();
+        for (var event : problem.events()) {
+            if (assigned.contains(event.id())) {
+                continue;
+            }
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0) {
+                return;
+            }
+            try {
+                var result = CpsatExplanation.explain(problem, assignments, event.id(), Duration.ofNanos(remaining));
+                if (result.status() == CpsatExplanation.Status.BUDGET_EXHAUSTED) {
+                    return;
+                }
+                if (result.suggestion().isPresent()) {
+                    var issue = suggestionIssue(problem, event.id(), result.suggestion().get());
+                    issues.computeIfAbsent(event.id(), id -> new ArrayList<>()).add(issue);
+                } else if (result.status() == CpsatExplanation.Status.PLACEABLE) {
+                    issues.computeIfAbsent(event.id(), id -> new ArrayList<>()).add(new ApiIssue(
+                            VariantStore.PLACEMENT_DIAGNOSTIC_PREFIX + "PLACEMENT_AVAILABLE",
+                            "Событие можно назначить без изменения остальных назначений",
+                            IssueSeverity.WARNING, List.of(event.id()), List.of(), List.of()));
+                }
+            } catch (RuntimeException | LinkageError error) {
+                log.warn("Could not explain unassigned event {} in job {}", event.id(), run.jobId(), error);
+                return;
+            }
+        }
+    }
+
+    private static ApiIssue suggestionIssue(Problem problem, long eventId, CpsatExplanation.Suggestion suggestion) {
+        var grid = problem.grid();
+        var time = SESSION_TIME.withZone(grid.zone());
+        String start = time.format(grid.toInstant(suggestion.placement().start()));
+        String message = switch (suggestion.change()) {
+            case ADD_ROOM_EQUIPMENT ->
+                    "Если добавить недостающее оборудование в аудиторию №%d, событие можно поставить %s"
+                            .formatted(suggestion.subjectId(), start);
+            case PROVIDE_LARGER_ROOM ->
+                    "Для слота %s нужна аудитория с тем же оборудованием и вместимостью не менее %d человек"
+                            .formatted(start, problem.event(eventId).participants().size()
+                                    + problem.event(eventId).commission().size());
+            case REVIEW_CRITICAL_BUSY_TIME -> {
+                var interval = suggestion.affectedRange().orElseThrow();
+                yield "Если участник №%d сможет освободить интервал %s — %s, событие можно поставить %s"
+                        .formatted(suggestion.subjectId(), time.format(grid.toInstant(interval.start())),
+                                time.format(grid.toInstant(interval.end())), start);
+            }
+        };
+        List<Long> people = suggestion.change() == CpsatExplanation.Change.REVIEW_CRITICAL_BUSY_TIME
+                ? List.of(suggestion.subjectId()) : List.of();
+        return new ApiIssue(VariantStore.PLACEMENT_DIAGNOSTIC_PREFIX + suggestion.change().name(), message, IssueSeverity.WARNING,
+                List.of(eventId), people, List.of(suggestion.placement().roomId()));
     }
 
     private void update(long jobId, Consumer<SolverJobEntity> change) {

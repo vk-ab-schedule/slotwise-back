@@ -55,8 +55,8 @@ public class ScheduleVariantController {
             description = "ORGANIZER owner only; inaccessible variants return 404. Returns every assignment, "
                     + "including complete events added after a draft was calculated, as UNASSIGNED. Returns both versions, locks, participant names, "
                     + "resources, commissions, metrics, input provenance and basic explanations. Metrics come from "
-                    + "the shared validator, not a solver's self-evaluation. Explanations are limited precheck "
-                    + "diagnostics and do not claim a unique cause. Stale data and missing respondents are explicit. "
+                    + "the shared validator. Unassigned events may include basic prechecks and CP-SAT suggestions "
+                    + "verified with the other placements fixed. Diagnostics can be incomplete. Stale data and missing respondents are explicit. "
                     + "FEASIBLE does not claim optimality; bound and gap are null when unknown.")
     public VariantResponse getVariant(@PathVariable("id") @Min(1) long id,
                                       @AuthenticationPrincipal AccountPrincipal organizer) {
