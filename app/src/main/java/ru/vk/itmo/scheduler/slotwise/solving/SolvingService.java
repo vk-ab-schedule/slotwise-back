@@ -57,7 +57,7 @@ public class SolvingService {
                     "Ищет лучшее расписание в пределах лимита времени и оценивает, насколько можно улучшить штраф",
                     true, true),
             new SolverDescriptorResponse(SolverAlgorithm.TIMEFOLD, "Timefold",
-                    "Локальный поиск для больших сессий; появится в спринте 3", false, false));
+                    "Улучшает расписание локальным поиском в пределах лимита времени", true, false));
     private static final List<SolverJobStatus> ACTIVE = List.of(SolverJobStatus.QUEUED, SolverJobStatus.RUNNING);
     // The snapshot records the input as the solver got it and is not read back, so the fields are written as they are.
     private static final JsonMapper SNAPSHOT = JsonMapper.builder()
