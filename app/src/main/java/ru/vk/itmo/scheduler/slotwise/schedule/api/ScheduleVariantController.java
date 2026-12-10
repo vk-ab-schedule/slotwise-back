@@ -57,6 +57,7 @@ public class ScheduleVariantController {
                     + "the shared validator. Unassigned events may include basic prechecks and CP-SAT suggestions "
                     + "verified with the other placements fixed, regardless of which solver produced the variant. "
                     + "CPSAT_DIAGNOSTICS_INCOMPLETE marks events whose diagnostic search did not finish. "
+                    + "CPSAT_NO_EXPLANATION marks a finished search with no precheck issue or verified suggestion. "
                     + "Stale data and missing respondents are explicit. "
                     + "FEASIBLE does not claim optimality; bound and gap are null when unknown.")
     public VariantResponse getVariant(@PathVariable("id") @Min(1) long id,

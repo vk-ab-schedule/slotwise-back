@@ -181,6 +181,31 @@ class SolveApiTests {
     }
 
     @Test
+    void explainsWhenNeitherPrechecksNorDiagnosticSearchFindACause() throws Exception {
+        jdbc.update("""
+                update slotwise.planning_session
+                set ends_at = '2027-01-18T09:30Z', working_day_end = '09:30'
+                where id = ?
+                """, f.session);
+        f.consultation(true);
+        long otherTeacher = api.account("TEACHER");
+        jdbc.update("insert into slotwise.session_participant(planning_session_id, account_id) values (?, ?)",
+                f.session, otherTeacher);
+        long competingEvent = f.event("Консультация с научным руководителем", 30, true);
+        f.participant(competingEvent, f.otherStudent, "STUDENT");
+        f.participant(competingEvent, otherTeacher, "SUPERVISOR");
+
+        long variant = resultId(awaitCompletion(jobId(solve("GREEDY", 0, null))));
+        var response = mvc.perform(get("/api/variants/{id}", variant).cookie(organizer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.metrics.unassignedEvents").value(1))
+                .andReturn().getResponse().getContentAsString();
+
+        assertThat(JsonPath.<List<String>>read(response, "$.assignments[?(@.status == 'UNASSIGNED')].issues[*].code"))
+                .containsExactly("CPSAT_NO_EXPLANATION");
+    }
+
+    @Test
     void savingAnEditInvalidatesSuggestionsThatUsedAnotherAssignment() throws Exception {
         long consultation = f.consultation(true);
         f.needsEquipment(consultation, "Проектор");

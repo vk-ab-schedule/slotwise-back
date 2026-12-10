@@ -244,7 +244,10 @@ public class SolverJobRunner {
                     case PLACEABLE -> addIssue(issues, eventId, diagnosticIssue("PLACEMENT_AVAILABLE",
                             "Событие можно назначить без изменения остальных назначений", eventId));
                     case NO_SUGGESTION -> {
-                        // The prechecks, if any, remain as the available explanation.
+                        if (issues.getOrDefault(eventId, List.of()).isEmpty()) {
+                            addIssue(issues, eventId, diagnosticIssue("NO_EXPLANATION",
+                                    "Не удалось установить причину неназначения или найти подтверждённую подсказку", eventId));
+                        }
                     }
                 }
             } catch (RuntimeException | LinkageError error) {
