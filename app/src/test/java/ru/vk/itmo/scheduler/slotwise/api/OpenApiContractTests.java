@@ -110,7 +110,18 @@ class OpenApiContractTests extends ApiContractTestBase {
     }
 
     @Test
-    void exportsConsumerUsableSpecificationWithoutPostMvpOperations() throws Exception {
+    void documentsPersonalCalendarDownload() throws Exception {
+        String path = "$.paths['/api/me/schedule.ics'].get";
+        mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath(path + ".operationId").value("exportPersonalSchedule"))
+                .andExpect(jsonPath(path + ".responses['200'].content['text/calendar'].schema.type").value("string"))
+                .andExpect(jsonPath(path + ".responses['200'].headers['Content-Disposition']").exists())
+                .andExpect(jsonPath(path + ".responses['404'].content['application/problem+json']").exists())
+                .andExpect(jsonPath(path + ".responses['501']").doesNotExist());
+    }
+
+    @Test
+    void exportsConsumerUsableSpecification() throws Exception {
         String json = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
                 .andReturn().getResponse().getContentAsString();
         var document = JsonPath.parse(json);
@@ -119,7 +130,7 @@ class OpenApiContractTests extends ApiContractTestBase {
         Set<String> operationIds = new HashSet<>();
         for (var entry : paths.entrySet()) {
             String path = entry.getKey();
-            assertFalse(path.contains("scenarios") || path.endsWith(".ics") || path.equals("/api/jobs/{id}/events"));
+            assertFalse(path.contains("scenarios") || path.equals("/api/jobs/{id}/events"));
             for (var operation : entry.getValue().entrySet()) {
                 if (!Set.of("get", "post", "put", "patch", "delete").contains(operation.getKey())) continue;
                 @SuppressWarnings("unchecked")
