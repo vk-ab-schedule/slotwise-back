@@ -104,6 +104,9 @@ public class ProblemLoader {
                 join slotwise.session_participant p
                   on p.planning_session_id = b.planning_session_id and p.account_id = b.account_id
                 where b.planning_session_id = :session and p.response_status = 'SUBMITTED'
+                union
+                select r.requester_id, r.starts_at, r.ends_at, 'CRITICAL' from slotwise.change_request r
+                where r.planning_session_id = :session and r.status = 'ACCEPTED'
                 """, params, rs -> {
             long person = rs.getLong(1);
             var kind = Person.Busy.Kind.valueOf(rs.getString(4));

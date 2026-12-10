@@ -93,6 +93,23 @@ class OpenApiContractTests extends ApiContractTestBase {
     }
 
     @Test
+    void documentsChangeRequestOperations() throws Exception {
+        String requests = "$.paths['/api/sessions/{id}/change-requests']";
+        mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+                .andExpect(jsonPath(requests + ".get.operationId").value("listChangeRequests"))
+                .andExpect(jsonPath(requests + ".post.responses['201']").exists())
+                .andExpect(jsonPath(requests + ".post.responses['200']").exists())
+                .andExpect(jsonPath(requests + ".post.responses['501']").doesNotExist())
+                .andExpect(jsonPath("$.components.schemas.ChangeRequestSubmission.required[?(@ == 'expectedPublishedVariantId')]")
+                        .isNotEmpty())
+                .andExpect(jsonPath("$.components.schemas.PublishedChangeRequestPreview.properties.publishedVariantId").exists())
+                .andExpect(jsonPath("$.paths['/api/sessions/{id}/change-requests/preview'].post.operationId")
+                        .value("previewChangeRequest"))
+                .andExpect(jsonPath("$.paths['/api/sessions/{id}/change-requests/{requestId}'].patch.operationId")
+                        .value("decideChangeRequest"));
+    }
+
+    @Test
     void documentsPersonalCalendarDownload() throws Exception {
         String path = "$.paths['/api/me/schedule.ics'].get";
         mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
@@ -113,8 +130,7 @@ class OpenApiContractTests extends ApiContractTestBase {
         Set<String> operationIds = new HashSet<>();
         for (var entry : paths.entrySet()) {
             String path = entry.getKey();
-            assertFalse(path.contains("change-requests")
-                    || path.contains("scenarios") || path.equals("/api/jobs/{id}/events"));
+            assertFalse(path.contains("scenarios") || path.equals("/api/jobs/{id}/events"));
             for (var operation : entry.getValue().entrySet()) {
                 if (!Set.of("get", "post", "put", "patch", "delete").contains(operation.getKey())) continue;
                 @SuppressWarnings("unchecked")

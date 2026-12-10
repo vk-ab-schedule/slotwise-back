@@ -7,6 +7,7 @@ import ru.vk.itmo.scheduler.slotwise.planning.PlanningEventService;
 import ru.vk.itmo.scheduler.slotwise.planning.SessionPreparationService;
 import ru.vk.itmo.scheduler.slotwise.planning.PlanningAvailabilityService;
 import ru.vk.itmo.scheduler.slotwise.auth.AccountPrincipal;
+import ru.vk.itmo.scheduler.slotwise.request.ChangeRequestService;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.AuthorityUtils;
 import org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors;
@@ -58,6 +59,8 @@ public abstract class ApiContractTestBase {
     private VariantStore variantStore;
     @MockitoBean
     protected VariantService variantService;
+    @MockitoBean
+    protected ChangeRequestService changeRequestService;
     @MockitoBean
     protected PlanningAvailabilityService availability;
     @MockitoBean

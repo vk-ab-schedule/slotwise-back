@@ -184,11 +184,6 @@ class SessionMembership {
         if (removed.isEmpty()) {
             return;
         }
-        if (jdbc.sql("""
-                select exists(select from slotwise.change_request where planning_session_id=:id and requester_id in (:removed))
-                """).param("id", id).param("removed", removed).query(Boolean.class).single()) {
-            throw conflict("PARTICIPANT_USED_BY_REQUEST", "Участник связан с запросом на перенос");
-        }
         jdbc.sql("delete from slotwise.busy_interval where planning_session_id=:id and account_id in (:removed)")
                 .param("id", id).param("removed", removed).update();
         jdbc.sql("delete from slotwise.session_participant where planning_session_id=:id and account_id in (:removed)")
