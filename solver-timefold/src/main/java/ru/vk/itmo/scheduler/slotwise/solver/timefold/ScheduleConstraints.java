@@ -13,6 +13,7 @@ import ru.vk.itmo.scheduler.slotwise.domain.Problem;
 import ru.vk.itmo.scheduler.slotwise.solver.timefold.TimefoldSchedule.CommissionSeat;
 import ru.vk.itmo.scheduler.slotwise.solver.timefold.TimefoldSchedule.Meeting;
 import ru.vk.itmo.scheduler.slotwise.solver.timefold.TimefoldSchedule.Placement;
+import ru.vk.itmo.scheduler.slotwise.solver.timefold.TimefoldSchedule.UnplaceableMeeting;
 
 import java.util.Comparator;
 import java.util.List;
@@ -31,9 +32,11 @@ public final class ScheduleConstraints implements ConstraintProvider {
         var agendas = attendees.groupBy(Attendance::person, ConstraintCollectors.toList(Attendance::placement))
                 .map(Agenda::measure);
         var unassigned = factory.forEachIncludingUnassigned(Meeting.class).filter(meeting -> !meeting.assigned());
+        var unplaceable = factory.forEach(UnplaceableMeeting.class);
 
         return new Constraint[]{
                 unassigned.penalize(ONE_MEDIUM).asConstraint("Unassigned events"),
+                unplaceable.penalize(ONE_MEDIUM).asConstraint("Unplaceable events"),
                 physical.filter(p -> p.room().busy().stream().anyMatch(p.range()::overlaps))
                         .penalize(ONE_HARD).asConstraint("H3 Room timetable"),
                 physical.join(physical, Joiners.equal(p -> p.room().id()),
@@ -50,9 +53,9 @@ public final class ScheduleConstraints implements ConstraintProvider {
                 placed.filter(p -> p.baseline() != null && !p.baseline().equals(p.assignment()))
                         .penalizeLong(ONE_SOFT, p -> p.problem().weights().movedEvents())
                         .asConstraint("S5 Changed assignment"),
-                unassigned.filter(meeting -> meeting.baseline != null)
-                        .penalizeLong(ONE_SOFT, meeting -> meeting.problem.weights().movedEvents())
-                        .asConstraint("S5 Removed assignment")
+                unassigned.penalizeLong(ONE_SOFT, Meeting::removalCost).asConstraint("S5 Removed assignment"),
+                unplaceable.penalizeLong(ONE_SOFT, UnplaceableMeeting::removalCost)
+                        .asConstraint("S5 Unplaceable baseline assignment")
         };
     }
 

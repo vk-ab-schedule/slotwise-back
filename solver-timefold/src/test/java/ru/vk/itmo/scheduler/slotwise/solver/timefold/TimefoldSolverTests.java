@@ -27,6 +27,9 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -36,7 +39,7 @@ class TimefoldSolverTests {
     private final TimefoldSolver solver = new TimefoldSolver(new GreedySolver());
 
     @ParameterizedTest
-    @EnumSource(value = DatasetProfile.class, names = {"S", "M"})
+    @EnumSource(value = DatasetProfile.class, names = {"S", "M", "TIGHT"})
     void returnsAValidatedScheduleAndReportsItsQuality(DatasetProfile profile) {
         var problem = DatasetGenerator.problem(profile, SEED);
         var updates = new ArrayList<ProgressListener.Progress>();
@@ -91,6 +94,60 @@ class TimefoldSolverTests {
         var conflict = problem.toBuilder().event(event(2))
                 .pin(new Assignment(2, 0, 1, List.of())).build();
         assertThat(solver.solve(conflict, PARAMS, ProgressListener.NONE).status()).isEqualTo(SolveStatus.NO_SOLUTION);
+    }
+
+    @Test
+    void constructsAValidScheduleWithoutWarmStart() {
+        var standalone = new TimefoldSolver();
+        var problem = smallProblem().toBuilder().event(event(2))
+                .weights(new Weights(1, 1, 0, 15, 30)).build();
+        var first = standalone.solve(problem, PARAMS, ProgressListener.NONE);
+        var second = standalone.solve(problem, PARAMS, ProgressListener.NONE);
+
+        assertThat(first.status()).isEqualTo(SolveStatus.OPTIMAL);
+        assertThat(first.assignments()).extracting(Assignment::start).containsExactlyInAnyOrder(0, 1);
+        assertThat(second.assignments()).isEqualTo(first.assignments());
+        assertThat(second.score()).isEqualTo(first.score());
+    }
+
+    @Test
+    void weighsBaselineStabilityAgainstUndesirableTime() {
+        var baseline = new Assignment(1, 0, 1, List.of());
+        var problem = smallProblem().toBuilder().baselineAssignment(baseline).build();
+        var standalone = new TimefoldSolver();
+
+        var stable = standalone.solve(problem, new SolveParams(Duration.ofMillis(200), SEED), ProgressListener.NONE);
+        var noMovePenalty = problem.toBuilder().weights(new Weights(1, 1, 1, 15, 0)).build();
+        var moved = standalone.solve(noMovePenalty, PARAMS, ProgressListener.NONE);
+
+        assertThat(stable.assignments()).containsExactly(baseline);
+        assertThat(stable.score()).contains(ScheduleValidator.validate(problem, stable.assignments()).score());
+        assertThat(moved.assignments()).containsExactly(new Assignment(1, 1, 1, List.of()));
+        assertThat(moved.status()).isEqualTo(SolveStatus.OPTIMAL);
+    }
+
+    @Test
+    void interruptionReturnsTheBestValidScheduleBeforeTheDeadline() throws Exception {
+        var impossible = new Event(2, 1, Event.Scope.INDIVIDUAL, Event.Format.ONLINE, List.of(1L),
+                new Event.CommissionRequirement(0, false), List.of(), List.of(), 0);
+        var problem = smallProblem().toBuilder().event(impossible).build();
+        var found = new CountDownLatch(1);
+        var task = new FutureTask<>(() -> new TimefoldSolver().solve(problem,
+                new SolveParams(Duration.ofSeconds(30), SEED), progress -> {
+                    if (progress.best().unassigned() == 1) {
+                        found.countDown();
+                    }
+                }));
+        var worker = Thread.ofPlatform().daemon().start(task);
+        try {
+            assertThat(found.await(5, TimeUnit.SECONDS)).isTrue();
+            worker.interrupt();
+            var result = task.get(5, TimeUnit.SECONDS);
+            assertThat(result.assignments()).containsExactly(new Assignment(1, 1, 1, List.of()));
+            assertThat(result.status()).isEqualTo(SolveStatus.FEASIBLE);
+        } finally {
+            worker.interrupt();
+        }
     }
 
     @Test

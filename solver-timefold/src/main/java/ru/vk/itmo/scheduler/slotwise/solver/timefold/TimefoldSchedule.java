@@ -39,6 +39,8 @@ public class TimefoldSchedule {
     List<CommissionSeat> seats;
     @ProblemFactCollectionProperty
     List<Dependency> dependencies;
+    @ProblemFactCollectionProperty
+    List<UnplaceableMeeting> unplaceable;
     @PlanningScore
     HardMediumSoftLongScore score;
 
@@ -50,6 +52,7 @@ public class TimefoldSchedule {
         schedule.meetings = new ArrayList<>();
         schedule.seats = new ArrayList<>();
         schedule.dependencies = problem.dependencies();
+        schedule.unplaceable = new ArrayList<>();
         Map<Long, Assignment> initial = index(initialAssignments);
         Map<Long, Assignment> baseline = index(problem.baseline());
         for (Event event : problem.events()) {
@@ -57,10 +60,12 @@ public class TimefoldSchedule {
                 return schedule;
             }
             var meeting = new Meeting(problem, event, initial.get(event.id()), baseline.get(event.id()));
-            schedule.meetings.add(meeting);
-            if (!meeting.fixed || meeting.assigned()) {
-                addSeats(schedule.seats, meeting, initial.get(event.id()));
+            if (meeting.starts.isEmpty()) {
+                schedule.unplaceable.add(new UnplaceableMeeting(event.id(), meeting.removalCost()));
+                continue;
             }
+            schedule.meetings.add(meeting);
+            addSeats(schedule.seats, meeting, initial.get(event.id()));
         }
         return schedule;
     }
@@ -95,7 +100,7 @@ public class TimefoldSchedule {
             long member = initial != null ? members.get(i) : values.stream()
                     .filter(id -> !startingPanel.contains(id)).findFirst().orElseThrow();
             startingPanel.add(member);
-            seats.add(new CommissionSeat(seats.size(), meeting.eventId, values, member, chairSeat, meeting.fixed));
+            seats.add(new CommissionSeat(seats.size(), meeting, values, member, chairSeat));
         }
     }
 
@@ -113,7 +118,7 @@ public class TimefoldSchedule {
         List<Room> rooms;
         @PlanningVariable(valueRangeProviderRefs = "starts", allowsUnassigned = true)
         Integer start;
-        @PlanningVariable(valueRangeProviderRefs = "rooms", allowsUnassigned = true)
+        @PlanningVariable(valueRangeProviderRefs = "rooms")
         Room room;
         @PlanningPin
         boolean fixed;
@@ -134,7 +139,7 @@ public class TimefoldSchedule {
             boolean hasPanel = eligible.size() >= event.commission().size()
                     && (!event.commission().chairRequired() || eligible.stream().anyMatch(CommissionCandidate::canChair));
             starts = hasPanel && !rooms.isEmpty() ? workingStarts() : List.of();
-            fixed = problem.pinned(eventId).isPresent() || starts.isEmpty();
+            fixed = problem.pinned(eventId).isPresent();
             start = initial == null ? null : initial.start();
             room = initial == null ? (rooms.isEmpty() ? null : rooms.getFirst()) : problem.room(initial.roomId());
         }
@@ -165,7 +170,11 @@ public class TimefoldSchedule {
         }
 
         boolean assigned() {
-            return start != null && room != null;
+            return start != null;
+        }
+
+        long removalCost() {
+            return baseline == null ? 0 : problem.weights().movedEvents();
         }
 
         Placement placement(List<Selection> selections) {
@@ -184,7 +193,7 @@ public class TimefoldSchedule {
     public static class CommissionSeat {
         @PlanningId
         long id;
-        long eventId;
+        Meeting meeting;
         @ValueRangeProvider(id = "candidates")
         List<Long> candidates;
         @PlanningVariable(valueRangeProviderRefs = "candidates")
@@ -196,17 +205,17 @@ public class TimefoldSchedule {
         public CommissionSeat() {
         }
 
-        CommissionSeat(long id, long eventId, List<Long> candidates, long member, boolean chair, boolean fixed) {
+        CommissionSeat(long id, Meeting meeting, List<Long> candidates, long member, boolean chair) {
             this.id = id;
-            this.eventId = eventId;
+            this.meeting = meeting;
             this.candidates = candidates;
             this.member = member;
             this.chair = chair;
-            this.fixed = fixed;
+            this.fixed = meeting.fixed;
         }
 
         long eventId() {
-            return eventId;
+            return meeting.eventId;
         }
 
         Selection selected() {
@@ -215,6 +224,9 @@ public class TimefoldSchedule {
     }
 
     record Selection(long member, boolean chair) {
+    }
+
+    record UnplaceableMeeting(long eventId, long removalCost) {
     }
 
     record Placement(Problem problem, Event event, Assignment baseline, Room room, SlotRange range, int day,

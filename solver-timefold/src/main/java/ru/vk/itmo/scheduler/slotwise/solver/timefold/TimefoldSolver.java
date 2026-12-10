@@ -1,12 +1,20 @@
 package ru.vk.itmo.scheduler.slotwise.solver.timefold;
 
-import ai.timefold.solver.core.api.solver.Solver;
+import ai.timefold.solver.core.api.score.director.ScoreDirector;
 import ai.timefold.solver.core.api.solver.SolverFactory;
+import ai.timefold.solver.core.config.constructionheuristic.ConstructionHeuristicPhaseConfig;
+import ai.timefold.solver.core.config.constructionheuristic.placer.QueuedEntityPlacerConfig;
+import ai.timefold.solver.core.config.heuristic.selector.entity.EntitySelectorConfig;
+import ai.timefold.solver.core.config.heuristic.selector.move.composite.UnionMoveSelectorConfig;
+import ai.timefold.solver.core.config.heuristic.selector.move.generic.ChangeMoveSelectorConfig;
+import ai.timefold.solver.core.config.heuristic.selector.move.generic.SwapMoveSelectorConfig;
+import ai.timefold.solver.core.config.heuristic.selector.value.ValueSelectorConfig;
 import ai.timefold.solver.core.config.localsearch.LocalSearchPhaseConfig;
 import ai.timefold.solver.core.config.localsearch.decider.acceptor.LocalSearchAcceptorConfig;
 import ai.timefold.solver.core.config.localsearch.decider.forager.LocalSearchForagerConfig;
 import ai.timefold.solver.core.config.solver.SolverConfig;
 import ai.timefold.solver.core.config.solver.termination.TerminationConfig;
+import ai.timefold.solver.core.impl.heuristic.selector.common.decorator.SelectionFilter;
 import ru.vk.itmo.scheduler.slotwise.domain.Assignment;
 import ru.vk.itmo.scheduler.slotwise.domain.Problem;
 import ru.vk.itmo.scheduler.slotwise.domain.Score;
@@ -16,11 +24,14 @@ import ru.vk.itmo.scheduler.slotwise.domain.solver.SolveParams;
 import ru.vk.itmo.scheduler.slotwise.domain.solver.SolveResult;
 import ru.vk.itmo.scheduler.slotwise.domain.solver.SolveStatus;
 import ru.vk.itmo.scheduler.slotwise.domain.validation.ScheduleValidator;
+import ru.vk.itmo.scheduler.slotwise.solver.timefold.TimefoldSchedule.CommissionSeat;
+import ru.vk.itmo.scheduler.slotwise.solver.timefold.TimefoldSchedule.Meeting;
 
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.stream.Stream;
 
 public final class TimefoldSolver implements SchedulingSolver {
     private final Optional<SchedulingSolver> warmStart;
@@ -48,6 +59,13 @@ public final class TimefoldSolver implements SchedulingSolver {
         if (run.stopped() || run.perfect()) {
             return run.result();
         }
+        if (!problem.baseline().isEmpty()) {
+            run.offer(Stream.concat(problem.pinned().stream(), problem.baseline().stream()
+                    .filter(assignment -> problem.pinned(assignment.eventId()).isEmpty())).toList());
+            if (run.stopped() || run.perfect()) {
+                return run.result();
+            }
+        }
 
         // Retain a feasible warm start even if search runs out of time while visiting infeasible moves.
         var warmStartBudget = run.remaining().dividedBy(5);
@@ -74,35 +92,56 @@ public final class TimefoldSolver implements SchedulingSolver {
         if (remainingMillis <= 0) {
             return run.result();
         }
-        Solver<TimefoldSchedule> solver = SolverFactory.<TimefoldSchedule>create(
+        var solver = SolverFactory.<TimefoldSchedule>create(
                 config(params.seed()).withTerminationSpentLimit(Duration.ofMillis(remainingMillis)))
                 .buildSolver();
         if (run.stopped()) {
             return run.result();
         }
-        solver.addEventListener(event -> {
-            run.offerSearchResult(event.getNewBestSolution());
-            if (run.stopped() || run.perfect()) {
-                solver.terminateEarly();
-            }
-        });
+        // Timefold checks thread interruption independently of best-solution events.
+        solver.addEventListener(event -> run.offerSearchResult(event.getNewBestSolution()));
         run.offerSearchResult(solver.solve(schedule));
         return run.result();
     }
 
     static SolverConfig config(long seed) {
-        // A step limit keeps runs reproducible when they complete before the wall-clock deadline.
+        var construction = new ConstructionHeuristicPhaseConfig().withEntityPlacerConfig(
+                new QueuedEntityPlacerConfig()
+                        .withEntitySelectorConfig(new EntitySelectorConfig(Meeting.class).withId("meeting"))
+                        .withMoveSelectorConfigs(change(new EntitySelectorConfig().withMimicSelectorRef("meeting"), "start")));
         var search = new LocalSearchPhaseConfig()
-                .withAcceptorConfig(new LocalSearchAcceptorConfig().withEntityTabuRatio(0.02))
-                .withForagerConfig(new LocalSearchForagerConfig().withAcceptedCountLimit(32))
-                .withTerminationConfig(new TerminationConfig().withUnimprovedStepCountLimit(200));
+                .withMoveSelectorConfig(new UnionMoveSelectorConfig().withMoveSelectors(
+                        change(new EntitySelectorConfig(Meeting.class), "start"),
+                        change(new EntitySelectorConfig(Meeting.class), "room"),
+                        new SwapMoveSelectorConfig().withEntitySelectorConfig(new EntitySelectorConfig(Meeting.class)),
+                        change(assignedSeatSelector(), "member"),
+                        new SwapMoveSelectorConfig().withEntitySelectorConfig(assignedSeatSelector())))
+                .withAcceptorConfig(new LocalSearchAcceptorConfig().withEntityTabuRatio(0.10))
+                .withForagerConfig(new LocalSearchForagerConfig().withAcceptedCountLimit(32));
         return new SolverConfig()
                 .withSolutionClass(TimefoldSchedule.class)
-                .withEntityClasses(TimefoldSchedule.Meeting.class, TimefoldSchedule.CommissionSeat.class)
+                .withEntityClasses(Meeting.class, CommissionSeat.class)
                 .withConstraintProviderClass(ScheduleConstraints.class)
                 .withRandomSeed(seed)
                 .withMoveThreadCount("NONE")
-                .withPhases(search);
+                .withTerminationConfig(new TerminationConfig().withBestScoreLimit("0hard/0medium/0soft"))
+                .withPhases(construction, search);
+    }
+
+    private static ChangeMoveSelectorConfig change(EntitySelectorConfig entities, String variable) {
+        return new ChangeMoveSelectorConfig().withEntitySelectorConfig(entities)
+                .withValueSelectorConfig(new ValueSelectorConfig(variable));
+    }
+
+    private static EntitySelectorConfig assignedSeatSelector() {
+        return new EntitySelectorConfig(CommissionSeat.class).withFilterClass(AssignedSeatFilter.class);
+    }
+
+    public static final class AssignedSeatFilter implements SelectionFilter<TimefoldSchedule, CommissionSeat> {
+        @Override
+        public boolean accept(ScoreDirector<TimefoldSchedule> scoreDirector, CommissionSeat seat) {
+            return seat.meeting.assigned();
+        }
     }
 
     private static final class Run {
