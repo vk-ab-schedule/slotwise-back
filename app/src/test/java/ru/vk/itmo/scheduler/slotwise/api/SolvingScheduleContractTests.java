@@ -17,6 +17,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.stream.Stream;
 
 import static org.hamcrest.Matchers.containsString;
@@ -166,7 +167,8 @@ class SolvingScheduleContractTests extends ApiContractTestBase {
         var request = get("/api/me/schedule.ics").accept("text/calendar")
                 .param("from", from.toString()).param("to", to.toString());
         when(variantService.personalCalendar(1L, from, to))
-                .thenReturn(List.of(new CalendarEvent(1, 2, "Защита", new ScheduleRoomResponse(3, "301", null, false),
+                .thenReturn(List.of(new CalendarEvent(UUID.randomUUID(), "Защита",
+                        new ScheduleRoomResponse(3, "301", null, false),
                         from, from.plusSeconds(1800), from, 0)))
                 .thenThrow(new ApiException(HttpStatus.NOT_FOUND, "NO_PUBLISHED_EVENTS", "Период пуст"));
 

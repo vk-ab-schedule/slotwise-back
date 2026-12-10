@@ -56,6 +56,7 @@ import java.util.Objects;
 import java.util.OptionalLong;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -421,16 +422,17 @@ public class VariantService {
 
         return rows.stream().map(row -> {
             var assignment = row.snapshot().assignment();
-            return new CalendarEvent(row.sessionId(), assignment.eventId(), assignment.title(), assignment.room(),
+            return new CalendarEvent(row.calendarUid(), assignment.title(), assignment.room(),
                     assignment.startsAt(), assignment.endsAt(), row.publishedAt(), sequences.getOrDefault(row.sessionId(), 0));
         }).toList();
     }
 
     private List<PublishedAssignment> publishedAssignments(long user, Instant from, Instant to) {
         return jdbc.query("""
-                select v.planning_session_id, v.id, v.published_at, a.published_event::text
+                select v.planning_session_id, v.id, v.published_at, a.published_event::text, e.calendar_uid
                 from slotwise.schedule_variant v
                 join slotwise.assignment a on a.schedule_variant_id = v.id and a.status = 'ASSIGNED'
+                join slotwise.event e on e.id = a.event_id
                 where v.status = 'PUBLISHED' and a.starts_at < :to and a.ends_at > :from
                   and ((a.published_event->'assignment'->'participants') @>
                             jsonb_build_array(jsonb_build_object('accountId', cast(:user as bigint)))
@@ -438,10 +440,11 @@ public class VariantService {
                             jsonb_build_array(jsonb_build_object('accountId', cast(:user as bigint))))
                 order by a.starts_at, a.event_id
                 """, Map.of("user", user, "from", Timestamp.from(from), "to", Timestamp.from(to)), (rs, row) ->
-                new PublishedAssignment(rs.getLong(1), rs.getLong(2), instant(rs, 3), publishedEvent(rs.getString(4))));
+                new PublishedAssignment(rs.getLong(1), rs.getLong(2), instant(rs, 3),
+                        publishedEvent(rs.getString(4)), rs.getObject("calendar_uid", UUID.class)));
     }
 
-    public record CalendarEvent(long sessionId, long eventId, String title, ScheduleRoomResponse room,
+    public record CalendarEvent(UUID uid, String title, ScheduleRoomResponse room,
                                 Instant startsAt, Instant endsAt, Instant publishedAt, int sequence) {
     }
 
@@ -757,7 +760,8 @@ public class VariantService {
     private record PublishedEvent(String sessionName, AssignmentResponse assignment) {
     }
 
-    private record PublishedAssignment(long sessionId, long variantId, Instant publishedAt, PublishedEvent snapshot) {
+    private record PublishedAssignment(long sessionId, long variantId, Instant publishedAt, PublishedEvent snapshot,
+                                       UUID calendarUid) {
     }
 
     private record CommissionRole(long accountId, boolean chair) {

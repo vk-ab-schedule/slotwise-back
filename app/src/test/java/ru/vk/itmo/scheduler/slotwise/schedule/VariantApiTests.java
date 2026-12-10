@@ -20,6 +20,7 @@ import ru.vk.itmo.scheduler.slotwise.solving.SessionFixture;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.contains;
@@ -182,7 +183,9 @@ class VariantApiTests {
                 .andExpect(jsonPath("$.code").value("NO_PUBLISHED_EVENTS"));
         publish(first, 0, false, false).andExpect(status().isOk());
 
-        String uid = "UID:slotwise-" + f.session + "-" + event + "@vk-ab-schedule\r\n";
+        var calendarUid = jdbc.queryForObject("select calendar_uid from slotwise.event where id = ?", UUID.class, event);
+        assertThat(calendarUid).isNotNull();
+        String uid = "UID:" + calendarUid + "\r\n";
         String before = calendar(student).andExpect(status().isOk())
                 .andExpect(content().contentType("text/calendar;charset=UTF-8"))
                 .andExpect(header().string(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"slotwise-schedule.ics\""))
@@ -210,6 +213,9 @@ class VariantApiTests {
         assertThat(after).contains(uid, "SEQUENCE:1\r\n", "DTSTART:20270122T150000Z\r\n")
                 .doesNotContain("DTSTART:20270122T140000Z\r\n");
         assertThat(after.lines().filter("BEGIN:VEVENT"::equals)).hasSize(1);
+        long anotherEvent = f.consultation(false);
+        assertThat(jdbc.queryForObject("select calendar_uid from slotwise.event where id = ?", UUID.class, anotherEvent))
+                .isNotNull().isNotEqualTo(calendarUid);
     }
 
     @Test

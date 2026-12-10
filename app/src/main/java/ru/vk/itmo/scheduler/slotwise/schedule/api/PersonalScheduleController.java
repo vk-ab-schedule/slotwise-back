@@ -59,7 +59,8 @@ public class PersonalScheduleController {
             description = "STUDENT or TEACHER. Exports the authenticated person's published assignments overlapping "
                     + "[from, to), including commission participation. Requires instant boundaries with from < to. "
                     + "Event times are UTC and event UIDs remain stable after republication. "
-                    + "The file is a snapshot and must be downloaded again after changes.")
+                    + "The file is a snapshot. Re-import behavior, including updating events or creating duplicates, "
+                    + "depends on the calendar client.")
     @ApiResponse(responseCode = "200", description = "UTF-8 iCalendar attachment",
             content = @Content(mediaType = "text/calendar", schema = @Schema(type = "string")),
             headers = @Header(name = "Content-Disposition", description = "Attachment named slotwise-schedule.ics",

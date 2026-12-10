@@ -27,7 +27,7 @@ public final class ICalendar {
         line(file, "PRODID:-//SlotWise//Personal Schedule//EN");
         for (var event : events) {
             line(file, "BEGIN:VEVENT");
-            line(file, "UID:slotwise-" + event.sessionId() + "-" + event.eventId() + "@vk-ab-schedule");
+            line(file, "UID:" + event.uid());
             line(file, "DTSTAMP:" + UTC.format(event.publishedAt()));
             line(file, "SEQUENCE:" + event.sequence());
             line(file, "DTSTART:" + UTC.format(event.startsAt()));

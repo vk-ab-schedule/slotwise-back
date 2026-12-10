@@ -6,6 +6,7 @@ import ru.vk.itmo.scheduler.slotwise.schedule.api.dto.ScheduleRoomResponse;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.UUID;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -14,7 +15,8 @@ class ICalendarTests {
     @Test
     void writesUtcDatesAndFoldsEscapedUtf8Text() {
         String title = "А".repeat(33) + "🎓, защита; группа\\1\r\nEND:VEVENT";
-        var event = new CalendarEvent(11, 42, title, new ScheduleRoomResponse(1L, "301", "Корпус", false),
+        var uid = UUID.fromString("cdc4655c-8363-4197-a5ae-cae1ccf6fcf0");
+        var event = new CalendarEvent(uid, title, new ScheduleRoomResponse(1L, "301", "Корпус", false),
                 Instant.parse("2027-01-22T17:00:00+03:00"), Instant.parse("2027-01-22T17:30:00+03:00"),
                 Instant.parse("2027-01-15T13:00:00Z"), 2);
 
@@ -26,7 +28,7 @@ class ICalendarTests {
 
         String unfolded = file.replace("\r\n ", "");
         assertThat(unfolded).contains(
-                "\r\nUID:slotwise-11-42@vk-ab-schedule\r\n",
+                "\r\nUID:" + uid + "\r\n",
                 "\r\nDTSTAMP:20270115T130000Z\r\n",
                 "\r\nSEQUENCE:2\r\n",
                 "\r\nDTSTART:20270122T140000Z\r\n",
