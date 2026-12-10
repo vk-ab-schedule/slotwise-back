@@ -1,0 +1,22 @@
+gradle.projectsEvaluated {
+    def app = gradle.rootProject.findProject(':app')
+    if (app == null) return
+    def location = new File(System.getenv('SLOTWISE_BENCHMARK_DIR'))
+    def compiled = app.layout.buildDirectory.dir('slotwiseBenchmarkClasses')
+    def runtime = app.configurations.runtimeClasspath
+    def compiler = app.tasks.register('compileSlotwiseBenchmark', JavaCompile) {
+        source new File(location, 'CompareSolvers.java')
+        destinationDirectory.set(compiled)
+        javaCompiler.set(app.tasks.named('compileJava', JavaCompile).flatMap { it.javaCompiler })
+        options.encoding = 'UTF-8'
+        classpath = runtime
+    }
+    app.tasks.register('slotwiseBenchmark', JavaExec) {
+        dependsOn(compiler)
+        classpath = app.files(compiled, runtime)
+        mainClass.set('CompareSolvers')
+        maxHeapSize = '2g'
+        jvmArgs '--enable-native-access=ALL-UNNAMED'
+        args(System.getenv('SLOTWISE_BENCHMARK_CSV'), System.getenv('SEEDS') ?: '42', System.getenv('LIMITS') ?: '1,10')
+    }
+}

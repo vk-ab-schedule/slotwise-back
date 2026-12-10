@@ -367,6 +367,7 @@ public class VariantService {
                 insertUnassigned(header, current);
             }
             save(header.sessionId(), variantId, eventId, request, metrics);
+            clearPlacementDiagnostics(variantId);
             variantVersion++;
             assignmentVersion++;
         }
@@ -476,6 +477,19 @@ public class VariantService {
                     """, Map.of("session", sessionId, "variant", variantId, "event", eventId,
                     "account", member.accountId(), "chair", member.chair()));
         }
+    }
+
+    private void clearPlacementDiagnostics(long variantId) {
+        // A verified suggestion depends on every placement in the draft. Prechecks depend only on the input
+        jdbc.update("""
+                update slotwise.assignment a
+                set explanation = (select jsonb_agg(issue order by ordinal)
+                    from jsonb_array_elements(a.explanation) with ordinality as e(issue, ordinal)
+                    where not starts_with(issue ->> 'code', :prefix))
+                where a.schedule_variant_id = :variant and a.status = 'UNASSIGNED' and exists (
+                    select 1 from jsonb_array_elements(a.explanation) as e(issue)
+                    where starts_with(issue ->> 'code', :prefix))
+                """, Map.of("variant", variantId, "prefix", VariantStore.PLACEMENT_DIAGNOSTIC_PREFIX));
     }
 
     /**
