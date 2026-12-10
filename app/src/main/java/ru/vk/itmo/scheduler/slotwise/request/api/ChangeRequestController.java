@@ -44,10 +44,11 @@ public class ChangeRequestController {
     @PreAuthorize("hasAnyRole('STUDENT', 'TEACHER')")
     @Operation(operationId = "previewChangeRequest", summary = "Preview affected published events",
             description = "After collection closes, select an upcoming published event or supply a period. "
-                    + "Only the caller's current published assignments are considered, including commission membership.")
-    public ChangeRequestPreview preview(@PathVariable("id") long sessionId,
-                                        @Valid @RequestBody ChangeRequestInput request,
-                                        @AuthenticationPrincipal AccountPrincipal user) {
+                    + "Only the caller's current published assignments are considered, including commission membership. "
+                    + "Pass the returned publishedVariantId as expectedPublishedVariantId when submitting.")
+    public ChangeRequestPreview.Published preview(@PathVariable("id") long sessionId,
+                                                   @Valid @RequestBody ChangeRequestInput request,
+                                                   @AuthenticationPrincipal AccountPrincipal user) {
         return requests.preview(sessionId, user.getAccountId(), request);
     }
 
@@ -55,13 +56,14 @@ public class ChangeRequestController {
     @PreAuthorize("hasAnyRole('STUDENT', 'TEACHER')")
     @Operation(operationId = "createChangeRequest", summary = "Report new unavailability",
             description = "Returns an existing pending request for the same participant and period, "
-                    + "or creates a new request. Does not change the publication.")
+                    + "or creates a new request. Returns 409 PUBLICATION_CHANGED if a new variant was published "
+                    + "after the preview. Does not change the publication.")
     @ApiResponse(responseCode = "201", description = "Created",
             content = @Content(schema = @Schema(implementation = ChangeRequestResponse.class)))
     @ApiResponse(responseCode = "200", description = "Existing pending request",
             content = @Content(schema = @Schema(implementation = ChangeRequestResponse.class)))
     public ResponseEntity<ChangeRequestResponse> create(@PathVariable("id") long sessionId,
-                                                        @Valid @RequestBody ChangeRequestInput request,
+                                                        @Valid @RequestBody ChangeRequestSubmission request,
                                                         @AuthenticationPrincipal AccountPrincipal user) {
         var result = requests.create(sessionId, user.getAccountId(), request);
         return ResponseEntity.status(result.created() ? HttpStatus.CREATED : HttpStatus.OK).body(result.request());

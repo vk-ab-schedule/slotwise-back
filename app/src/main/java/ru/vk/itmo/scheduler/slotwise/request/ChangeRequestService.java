@@ -16,6 +16,7 @@ import ru.vk.itmo.scheduler.slotwise.request.api.ChangeRequestInput;
 import ru.vk.itmo.scheduler.slotwise.request.api.ChangeRequestPreview;
 import ru.vk.itmo.scheduler.slotwise.request.api.ChangeRequestPreview.AffectedEvent;
 import ru.vk.itmo.scheduler.slotwise.request.api.ChangeRequestResponse;
+import ru.vk.itmo.scheduler.slotwise.request.api.ChangeRequestSubmission;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -25,6 +26,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Objects;
 
 @Service
 @RequiredArgsConstructor
@@ -45,8 +47,6 @@ public class ChangeRequestService {
         var session = session(sessionId, false);
         if (organizer) {
             requireOwner(session, user);
-        } else {
-            requireParticipant(sessionId, user);
         }
 
         var query = jdbc.sql(REQUESTS + (organizer ? "" : " and r.requester_id = :user")
@@ -55,30 +55,44 @@ public class ChangeRequestService {
         if (!organizer) {
             query.param("user", user);
         }
+        var rows = query.query(ChangeRequestService::row).list();
+        var publication = currentPublication(sessionId);
         var eventsByRequester = new HashMap<Long, List<AffectedEvent>>();
-        return query.query(ChangeRequestService::row).list().stream()
+        if (!organizer && rows.isEmpty()) {
+            requireAudience(sessionId, user, publishedEvents(sessionId, user, publication));
+        }
+        return rows.stream()
                 .map(row -> row.response(eventsByRequester.computeIfAbsent(row.requesterId(),
-                        requester -> publishedEvents(sessionId, requester))))
+                        requester -> publishedEvents(sessionId, requester, publication))))
                 .toList();
     }
 
-    public ChangeRequestPreview preview(long sessionId, long user, ChangeRequestInput request) {
+    public ChangeRequestPreview.Published preview(long sessionId, long user, ChangeRequestInput request) {
         Instant now = clock.instant();
         var session = session(sessionId, false);
-        requireParticipant(sessionId, user);
+        var publication = currentPublication(sessionId);
+        var events = publishedEvents(sessionId, user, publication);
+        requireAudience(sessionId, user, events);
         requireClosed(session, now);
-        return target(publishedEvents(sessionId, user), request, now);
+        var period = target(events, request, now);
+        return new ChangeRequestPreview.Published(publication, period.startsAt(), period.endsAt(), period.affectedEvents());
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
-    public Submission create(long sessionId, long user, ChangeRequestInput request) {
+    public Submission create(long sessionId, long user, ChangeRequestSubmission request) {
         // Serialize submissions, decisions, availability edits and publications for this session.
         var session = session(sessionId, true);
         Instant now = clock.instant();
-        requireParticipant(sessionId, user);
+        var publication = currentPublication(sessionId);
+        var expected = request.expectedPublishedVariantId();
+        var events = publishedEvents(sessionId, user, expected);
+        requireAudience(sessionId, user, events);
         requireClosed(session, now);
-        var events = publishedEvents(sessionId, user);
-        var target = target(events, request, now);
+        if (!Objects.equals(publication, expected)) {
+            throw new ApiException(HttpStatus.CONFLICT, "PUBLICATION_CHANGED",
+                    "Расписание изменилось. Проверьте затронутые события и подтвердите запрос заново.");
+        }
+        var target = target(events, request.target(), now);
         var duplicate = jdbc.sql(REQUESTS + """
                  and r.requester_id = :user and r.status = 'PENDING'
                  and r.starts_at = :start and r.ends_at = :end
@@ -123,14 +137,16 @@ public class ChangeRequestService {
                 where id = :id
                 """).param("status", decision.status().name()).param("comment", decision.comment().strip())
                 .param("user", user).param("now", Timestamp.from(now)).param("id", requestId).update();
-        return find(sessionId, requestId).response(publishedEvents(sessionId, row.requesterId()));
+        return find(sessionId, requestId).response(publishedEvents(sessionId, row.requesterId(), currentPublication(sessionId)));
     }
 
     private void registerUnavailability(RequestRow row) {
         jdbc.sql("""
                 insert into slotwise.busy_interval (planning_session_id, account_id, starts_at, ends_at, importance)
                 select :session, :user, :start, :end, 'CRITICAL'
-                where not exists (
+                where exists (select from slotwise.session_participant
+                              where planning_session_id = :session and account_id = :user)
+                  and not exists (
                     select from slotwise.busy_interval where planning_session_id = :session and account_id = :user
                       and starts_at = :start and ends_at = :end and importance = 'CRITICAL')
                 """).param("session", row.sessionId()).param("user", row.requesterId())
@@ -152,7 +168,10 @@ public class ChangeRequestService {
         }
     }
 
-    private void requireParticipant(long sessionId, long user) {
+    private void requireAudience(long sessionId, long user, List<AffectedEvent> published) {
+        if (!published.isEmpty()) {
+            return;
+        }
         boolean member = jdbc.sql("""
                 select exists(select from slotwise.session_participant
                     where planning_session_id = :session and account_id = :user)
@@ -160,6 +179,13 @@ public class ChangeRequestService {
         if (!member) {
             throw new AccessDeniedException("Не участник сессии");
         }
+    }
+
+    private Long currentPublication(long session) {
+        return jdbc.sql("""
+                select id from slotwise.schedule_variant
+                where planning_session_id = :session and status = 'PUBLISHED'
+                """).param("session", session).query(Long.class).optional().orElse(null);
     }
 
     private static void requireClosed(PlanningSessionEntity session, Instant now) {
@@ -174,18 +200,22 @@ public class ChangeRequestService {
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "CHANGE_REQUEST_NOT_FOUND", "Запрос не найден"));
     }
 
-    private List<AffectedEvent> publishedEvents(long session, long user) {
+    private List<AffectedEvent> publishedEvents(long session, long user, Long variant) {
+        if (variant == null) {
+            return List.of();
+        }
         return jdbc.sql("""
                 select a.event_id, a.published_event->'assignment'->>'title' as title, a.starts_at, a.ends_at
                 from slotwise.schedule_variant v
                 join slotwise.assignment a on a.schedule_variant_id = v.id and a.status = 'ASSIGNED'
-                where v.planning_session_id = :session and v.status = 'PUBLISHED'
+                where v.planning_session_id = :session and v.id = :variant
+                  and v.status in ('PUBLISHED', 'SUPERSEDED')
                   and ((a.published_event->'assignment'->'participants') @>
                             jsonb_build_array(jsonb_build_object('accountId', cast(:user as bigint)))
                        or (a.published_event->'assignment'->'commissionMembers') @>
                             jsonb_build_array(jsonb_build_object('accountId', cast(:user as bigint))))
                 order by a.starts_at, a.event_id
-                """).param("session", session).param("user", user)
+                """).param("session", session).param("user", user).param("variant", variant)
                 .query((rs, row) -> new AffectedEvent(rs.getLong("event_id"), rs.getString("title"),
                         instant(rs, "starts_at"), instant(rs, "ends_at"))).list();
     }
