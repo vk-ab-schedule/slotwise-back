@@ -21,6 +21,8 @@ import ru.vk.itmo.scheduler.slotwise.ApiTestSupport;
 import ru.vk.itmo.scheduler.slotwise.TestcontainersConfiguration;
 import ru.vk.itmo.scheduler.slotwise.schedule.VariantService;
 
+import java.util.List;
+
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -310,6 +312,62 @@ class UniversityCatalogApiTests {
         mvc.perform(admin(delete("/api/admin/" + path)))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("UNIVERSITY_RECORD_IN_USE"));
+    }
+
+    @Test
+    void changingASelectedGroupReconcilesMembersAndPreservesOtherSources() throws Exception {
+        createPlanningFixtures();
+        jdbc.execute("""
+                insert into slotwise.account (id, email, first_name, last_name, role) overriding system value values
+                    (42005, 'leaving@example.org', 'Old', 'Student', 'STUDENT'),
+                    (42006, 'joining@example.org', 'New', 'Student', 'STUDENT'),
+                    (42007, 'explicit@example.org', 'Selected', 'Student', 'STUDENT'),
+                    (42008, 'other-group@example.org', 'Other', 'Student', 'STUDENT'),
+                    (42009, 'commission@example.org', 'Commission', 'Teacher', 'TEACHER');
+                insert into slotwise.study_group_member values
+                    (42001, 42005), (42001, 42007), (42001, 42008), (42002, 42008);
+                insert into slotwise.session_selected_group values (42001, 42002);
+                insert into slotwise.session_selected_account values (42001, 42007);
+                insert into slotwise.session_participant (planning_session_id, account_id) values
+                    (42001, 42005), (42001, 42007), (42001, 42008), (42001, 42009), (42002, 42005);
+                insert into slotwise.commission_candidate (planning_session_id, account_id) values (42001, 42009);
+                """);
+
+        mvc.perform(admin(put("/api/admin/groups/42001")).contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"externalId":"catalog-group","name":"ИТ-42","studentIds":[42003,42006],
+                                 "active":true,"expectedVersion":0}
+                                """))
+                .andExpect(status().isOk());
+
+        assertEquals(List.of(42001L, 42002L, 42006L, 42007L, 42008L, 42009L), sessionParticipants(42001));
+        assertEquals(List.of(42005L), sessionParticipants(42002));
+        assertEquals(1L, inputVersion(42001));
+        assertEquals(0L, inputVersion(42002));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false,false,409", "true,true,409", "true,false,204"})
+    void deletionUsesTemplateRolesOnlyForLegacyEvents(boolean copiedTemplate, boolean requiresTeacher, int expectedStatus)
+            throws Exception {
+        createPlanningFixtures();
+        jdbc.update("delete from slotwise.event_participant where event_id = 42001");
+        jdbc.update("insert into slotwise.event_type_participant_role values (42001, 'DISCIPLINE_TEACHER')");
+        if (copiedTemplate) {
+            jdbc.update("update slotwise.event set granularity = 'PER_STUDENT' where id = 42002");
+        }
+        if (requiresTeacher) {
+            jdbc.update("insert into slotwise.event_required_role values (42002, 'DISCIPLINE_TEACHER')");
+        }
+
+        mvc.perform(admin(delete("/api/admin/teachings/42001"))).andExpect(status().is(expectedStatus));
+        mvc.perform(catalog("teachings/42001")).andExpect(status().is(expectedStatus == 409 ? 200 : 404));
+    }
+
+    private List<Long> sessionParticipants(long id) {
+        return jdbc.queryForList("""
+                select account_id from slotwise.session_participant where planning_session_id = ? order by account_id
+                """, Long.class, id);
     }
 
     @Test

@@ -50,6 +50,11 @@ class SessionMembership {
         return new SessionSelection.ParticipantsResponse(id, revision.version(), revision.inputVersion(), groups, accounts, resolved);
     }
 
+    void lockGroupMembershipForSelection() {
+        // Coordinate with catalog writers before taking a session lock.
+        jdbc.sql("lock table slotwise.study_group_member in row exclusive mode").update();
+    }
+
     void replaceParticipants(long id, Set<Long> groups, Set<Long> accounts) {
         requireCatalogIds(groups, """
                 select count(*) from slotwise.study_group where active and id in (:ids)

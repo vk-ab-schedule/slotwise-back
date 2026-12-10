@@ -8,6 +8,7 @@ import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import ru.vk.itmo.scheduler.slotwise.common.ApiException;
+import ru.vk.itmo.scheduler.slotwise.planning.SessionPreparationService;
 import ru.vk.itmo.scheduler.slotwise.university.api.dto.CreateUniversityDisciplineRequest;
 import ru.vk.itmo.scheduler.slotwise.university.api.dto.CreateUniversityGroupRequest;
 import ru.vk.itmo.scheduler.slotwise.university.api.dto.CreateUniversityRoomRequest;
@@ -42,13 +43,15 @@ public class UniversityCatalogWriteService {
     private final JdbcTemplate jdbc;
     private final NamedParameterJdbcTemplate namedJdbc;
     private final UniversityCatalogService catalog;
+    private final SessionPreparationService sessions;
     private final ImportStore store;
 
     public UniversityCatalogWriteService(JdbcTemplate jdbc, NamedParameterJdbcTemplate namedJdbc,
-                                         UniversityCatalogService catalog) {
+                                         UniversityCatalogService catalog, SessionPreparationService sessions) {
         this.jdbc = jdbc;
         this.namedJdbc = namedJdbc;
         this.catalog = catalog;
+        this.sessions = sessions;
         this.store = new ImportStore(jdbc, namedJdbc);
     }
 
@@ -79,6 +82,7 @@ public class UniversityCatalogWriteService {
         if (!previous.studentIds().equals(students)) {
             jdbc.update("delete from slotwise.study_group_member where study_group_id = ?", id);
             addGroupMembers(id, students);
+            sessions.reconcileSelectedGroup(id);
         }
         store.invalidateSessions(Set.of(), Set.of(id), Set.of(), Set.of());
         return catalog.getGroup(id);
@@ -219,9 +223,13 @@ public class UniversityCatalogWriteService {
                     where e.study_group_id = ? and e.discipline_id = ?
                       and p.account_id = ?
                       and (p.participant_role = 'DISCIPLINE_TEACHER'
-                        or (p.participant_role = 'SUPERVISOR' and exists (
-                            select from slotwise.event_required_role er
-                            where er.event_id = e.id and er.participant_role = 'DISCIPLINE_TEACHER'))))
+                        or (p.participant_role = 'SUPERVISOR' and (
+                            exists (select from slotwise.event_required_role er
+                                    where er.event_id = e.id and er.participant_role = 'DISCIPLINE_TEACHER')
+                            or (e.granularity is null and exists (
+                                select from slotwise.event_type_participant_role tr
+                                where tr.event_type_id = e.event_type_id
+                                  and tr.participant_role = 'DISCIPLINE_TEACHER'))))))
                 """, link.groupId(), link.disciplineId(), link.teacherId())) {
             throw inUse(false);
         }

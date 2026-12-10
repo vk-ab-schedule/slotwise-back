@@ -81,9 +81,15 @@ public class SessionPreparationService {
 
     @Transactional
     public SessionSelection.ParticipantsResponse replaceParticipants(long id, long owner, SessionSelection.ParticipantsRequest request) {
+        membership.lockGroupMembershipForSelection();
         requireVersion(sessions.owned(id, owner, true), request.expectedVersion());
         membership.replaceParticipants(id, request.studyGroupIds(), request.accountIds());
         return membership.participants(id, sessions.bump(id));
+    }
+
+    @Transactional
+    public void reconcileSelectedGroup(long groupId) {
+        sessions.lockSessionsSelectingGroup(groupId).forEach(membership::reconcile);
     }
 
     @Transactional
