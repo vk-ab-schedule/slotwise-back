@@ -41,6 +41,7 @@ public class OpenApiConfiguration {
             "createSession",
             "createSessionEvents",
             "deleteSessionEvent",
+            "exportPersonalSchedule",
             "generateUniversityDemoData",
             "getAccount",
             "getCollection",
@@ -175,10 +176,14 @@ public class OpenApiConfiguration {
                         "Returns INVALID_TIMETABLE_RANGE when startsAt >= endsAt. Malformed date parameters "
                                 + "return INVALID_REQUEST."));
             }
-            if ("getPersonalSchedule".equals(operation.getOperationId())) {
+            if (List.of("getPersonalSchedule", "exportPersonalSchedule").contains(operation.getOperationId())) {
                 operation.getResponses().addApiResponse("400", problemResponse(
                         "Returns INVALID_SCHEDULE_RANGE when from >= to. Missing or malformed date parameters "
                                 + "return INVALID_REQUEST."));
+            }
+            if ("exportPersonalSchedule".equals(operation.getOperationId())) {
+                operation.getResponses().addApiResponse("404", problemResponse(
+                        "NO_PUBLISHED_EVENTS: the authenticated person has no published assignments in the requested period."));
             }
             if (IMPLEMENTED.contains(operation.getOperationId())) {
                 operation.getResponses().remove("501");

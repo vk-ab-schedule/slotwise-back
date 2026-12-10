@@ -5,22 +5,31 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import ru.vk.itmo.scheduler.slotwise.common.ApiException;
+import ru.vk.itmo.scheduler.slotwise.schedule.VariantService.CalendarEvent;
+import ru.vk.itmo.scheduler.slotwise.schedule.api.dto.ScheduleRoomResponse;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.stream.Stream;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -149,6 +158,42 @@ class SolvingScheduleContractTests extends ApiContractTestBase {
         mvc.perform(get("/api/sessions/1/variants").param("size", "101")).andExpect(status().isBadRequest());
         mvc.perform(patch("/api/variants/1/assignments/2").param("dryRun", "maybe")
                 .contentType(MediaType.APPLICATION_JSON).content(ASSIGNMENT)).andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void calendarExportReturnsAnAttachmentOrAnEmptyPeriodProblem() throws Exception {
+        var from = Instant.parse("2027-01-01T00:00:00Z");
+        var to = Instant.parse("2027-01-02T00:00:00Z");
+        var request = get("/api/me/schedule.ics").accept("text/calendar")
+                .param("from", from.toString()).param("to", to.toString());
+        when(variantService.personalCalendar(1L, from, to))
+                .thenReturn(List.of(new CalendarEvent(UUID.randomUUID(), "Защита",
+                        new ScheduleRoomResponse(3, "301", null, false),
+                        from, from.plusSeconds(1800), from, 0)))
+                .thenThrow(new ApiException(HttpStatus.NOT_FOUND, "NO_PUBLISHED_EVENTS", "Период пуст"));
+
+        mvc.perform(request).andExpect(status().isOk())
+                .andExpect(content().contentType("text/calendar;charset=UTF-8"))
+                .andExpect(header().string(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"slotwise-schedule.ics\""))
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andExpect(content().string(containsString("SUMMARY:Защита\r\n")));
+        mvc.perform(request).andExpect(status().isNotFound())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(header().doesNotExist(HttpHeaders.CONTENT_DISPOSITION))
+                .andExpect(jsonPath("$.code").value("NO_PUBLISHED_EVENTS"));
+    }
+
+    @Test
+    void calendarExportRequiresAnIncreasingInstantRange() throws Exception {
+        mvc.perform(get("/api/me/schedule.ics").accept("text/calendar"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+        mvc.perform(get("/api/me/schedule.ics").accept("text/calendar")
+                        .param("from", "2027-01-01T00:00:00Z").param("to", "2027-01-01T00:00:00Z"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.code").value("INVALID_SCHEDULE_RANGE"));
     }
 
     @Test

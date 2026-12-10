@@ -7,6 +7,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -19,6 +20,7 @@ import ru.vk.itmo.scheduler.slotwise.solving.SessionFixture;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.contains;
@@ -28,6 +30,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -163,6 +166,56 @@ class VariantApiTests {
                 .andExpect(jsonPath("$.events[0].eventId").value(consultation))
                 .andExpect(jsonPath("$.events[0].commissionMembers[0].chair").value(true));
         mySchedule(api.login(f.otherStudent)).andExpect(jsonPath("$.events.length()").value(0));
+    }
+
+    @Test
+    void exportsOnlyCurrentPersonalPublicationsAndKeepsTheEventUid() throws Exception {
+        long event = f.consultation(true);
+        long member = commissionMember();
+        jdbc.update("update slotwise.event set commission_size = 1, requires_chair = true where id = ?", event);
+        long first = f.draft(mvc, api, organizer, 1);
+        atFixedTime(first, 30);
+        Cookie student = api.login(f.student);
+
+        calendar(student).andExpect(status().isNotFound())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(header().doesNotExist(HttpHeaders.CONTENT_DISPOSITION))
+                .andExpect(jsonPath("$.code").value("NO_PUBLISHED_EVENTS"));
+        publish(first, 0, false, false).andExpect(status().isOk());
+
+        var calendarUid = jdbc.queryForObject("select calendar_uid from slotwise.event where id = ?", UUID.class, event);
+        assertThat(calendarUid).isNotNull();
+        String uid = "UID:" + calendarUid + "\r\n";
+        String before = calendar(student).andExpect(status().isOk())
+                .andExpect(content().contentType("text/calendar;charset=UTF-8"))
+                .andExpect(header().string(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"slotwise-schedule.ics\""))
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andReturn().getResponse().getContentAsString();
+        assertThat(before).contains(uid, "SEQUENCE:0\r\n", "DTSTART:20270122T140000Z\r\n");
+        assertThat(before.lines().filter("BEGIN:VEVENT"::equals)).hasSize(1);
+        calendar(api.login(member)).andExpect(status().isOk()).andExpect(content().string(before));
+        calendar(api.login(f.otherStudent)).andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("NO_PUBLISHED_EVENTS"));
+        calendar(organizer).andExpect(status().isForbidden());
+        mvc.perform(get("/api/me/schedule.ics").param("from", RANGE_FROM).param("to", RANGE_TO))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/me/schedule.ics").cookie(student)
+                        .param("from", "2027-01-22T14:30:00Z").param("to", RANGE_TO))
+                .andExpect(status().isNotFound());
+
+        long next = f.draft(mvc, api, organizer, 2);
+        jdbc.update("update slotwise.assignment set starts_at = '2027-01-22T15:00Z', ends_at = '2027-01-22T15:30Z' "
+                + "where schedule_variant_id = ?", next);
+        calendar(student).andExpect(content().string(before));
+        publish(next, 0, false, false).andExpect(status().isOk());
+
+        String after = calendar(student).andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat(after).contains(uid, "SEQUENCE:1\r\n", "DTSTART:20270122T150000Z\r\n")
+                .doesNotContain("DTSTART:20270122T140000Z\r\n");
+        assertThat(after.lines().filter("BEGIN:VEVENT"::equals)).hasSize(1);
+        long anotherEvent = f.consultation(false);
+        assertThat(jdbc.queryForObject("select calendar_uid from slotwise.event where id = ?", UUID.class, anotherEvent))
+                .isNotNull().isNotEqualTo(calendarUid);
     }
 
     @Test
@@ -335,5 +388,10 @@ class VariantApiTests {
 
     private ResultActions mySchedule(Cookie session) throws Exception {
         return mvc.perform(get("/api/me/schedule").cookie(session).param("from", RANGE_FROM).param("to", RANGE_TO));
+    }
+
+    private ResultActions calendar(Cookie session) throws Exception {
+        return mvc.perform(get("/api/me/schedule.ics").cookie(session).accept("text/calendar")
+                .param("from", RANGE_FROM).param("to", RANGE_TO));
     }
 }
