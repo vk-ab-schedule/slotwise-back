@@ -13,6 +13,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import ru.vk.itmo.scheduler.slotwise.common.api.ApiIssue;
 import ru.vk.itmo.scheduler.slotwise.common.api.IssueSeverity;
 import ru.vk.itmo.scheduler.slotwise.domain.Assignment;
+import ru.vk.itmo.scheduler.slotwise.domain.Event;
 import ru.vk.itmo.scheduler.slotwise.domain.Problem;
 import ru.vk.itmo.scheduler.slotwise.domain.precheck.Prechecks;
 import ru.vk.itmo.scheduler.slotwise.domain.solver.ProgressListener;
@@ -54,7 +55,6 @@ import java.util.stream.Collectors;
 @Component
 public class SolverJobRunner {
 
-    private static final Duration EXPLANATION_BUDGET = Duration.ofSeconds(2);
     private static final DateTimeFormatter SESSION_TIME = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm");
 
     private static final Map<SolverAlgorithm, Supplier<SchedulingSolver>> SOLVERS = Map.of(
@@ -67,16 +67,19 @@ public class SolverJobRunner {
     private final Clock clock;
     private final JsonMapper json;
     private final ExecutorService executor;
+    private final Duration explanationBudget;
     private final ArrayDeque<Run> queue = new ArrayDeque<>();
     private final Map<Long, ProgressListener.Progress> progress = new ConcurrentHashMap<>();
 
     SolverJobRunner(SolverJobRepository jobs, VariantStore variants, PlatformTransactionManager transactions, Clock clock,
-                    JsonMapper json, @Value("${slotwise.solving.max-concurrent-jobs:1}") int maxConcurrentJobs) {
+                    JsonMapper json, @Value("${slotwise.solving.max-concurrent-jobs:1}") int maxConcurrentJobs,
+                    @Value("${slotwise.solving.explanation-budget-ms:2000}") long explanationBudgetMs) {
         this.jobs = jobs;
         this.variants = variants;
         this.transaction = new TransactionTemplate(transactions);
         this.clock = clock;
         this.json = json;
+        this.explanationBudget = Duration.ofMillis(explanationBudgetMs);
         this.executor = Executors.newFixedThreadPool(maxConcurrentJobs, Thread.ofPlatform().name("solver-", 1).factory());
     }
 
@@ -188,7 +191,7 @@ public class SolverJobRunner {
                 .solve(run.problem(), run.params(), best -> progress.put(run.jobId(), best));
     }
 
-    private static Map<Long, List<ApiIssue>> explanations(Run run, List<Assignment> assignments) {
+    private Map<Long, List<ApiIssue>> explanations(Run run, List<Assignment> assignments) {
         var problem = run.problem();
         var assigned = assignments.stream().map(Assignment::eventId).collect(Collectors.toSet());
         if (assigned.size() == problem.events().size()) {
@@ -200,67 +203,96 @@ public class SolverJobRunner {
                     .forEach(eventId -> result.computeIfAbsent(eventId, id -> new ArrayList<>())
                             .add(SolvingService.issue(issue)));
         }
-        if (run.algorithm() == SolverAlgorithm.CP_SAT) {
-            addVerifiedSuggestions(run, assignments, assigned, result);
-        }
+        var unassigned = problem.events().stream().map(Event::id).filter(id -> !assigned.contains(id)).toList();
+        addVerifiedSuggestions(run, assignments, unassigned, result);
         return result;
     }
 
-    private static void addVerifiedSuggestions(Run run, List<Assignment> assignments, Set<Long> assigned,
-                                               Map<Long, List<ApiIssue>> issues) {
+    private void addVerifiedSuggestions(Run run, List<Assignment> assignments, List<Long> unassigned,
+                                        Map<Long, List<ApiIssue>> issues) {
+        if (explanationBudget.isZero() || explanationBudget.isNegative() || Thread.currentThread().isInterrupted()) {
+            markIncomplete(unassigned, issues);
+            return;
+        }
+        CpsatExplanation explainer;
+        try {
+            explainer = new CpsatExplanation();
+        } catch (RuntimeException | LinkageError error) {
+            log.warn("Could not initialize diagnostics for job {}", run.jobId(), error);
+            markIncomplete(unassigned, issues);
+            return;
+        }
+        // Keep the search budget separate from the one-time initialization of the native library.
         var problem = run.problem();
-        long deadline = System.nanoTime() + EXPLANATION_BUDGET.toNanos();
-        for (var event : problem.events()) {
-            if (assigned.contains(event.id())) {
-                continue;
-            }
+        long deadline = System.nanoTime() + explanationBudget.toNanos();
+        for (int index = 0; index < unassigned.size(); index++) {
+            long eventId = unassigned.get(index);
             long remaining = deadline - System.nanoTime();
             if (remaining <= 0) {
+                markIncomplete(unassigned.subList(index, unassigned.size()), issues);
                 return;
             }
             try {
-                var result = CpsatExplanation.explain(problem, assignments, event.id(), Duration.ofNanos(remaining));
-                if (result.status() == CpsatExplanation.Status.BUDGET_EXHAUSTED) {
-                    return;
-                }
-                if (result.suggestion().isPresent()) {
-                    var issue = suggestionIssue(problem, event.id(), result.suggestion().get());
-                    issues.computeIfAbsent(event.id(), id -> new ArrayList<>()).add(issue);
-                } else if (result.status() == CpsatExplanation.Status.PLACEABLE) {
-                    issues.computeIfAbsent(event.id(), id -> new ArrayList<>()).add(new ApiIssue(
-                            VariantStore.PLACEMENT_DIAGNOSTIC_PREFIX + "PLACEMENT_AVAILABLE",
-                            "Событие можно назначить без изменения остальных назначений",
-                            IssueSeverity.WARNING, List.of(event.id()), List.of(), List.of()));
+                var result = explainer.explain(problem, assignments, eventId, Duration.ofNanos(remaining));
+                switch (result.status()) {
+                    case BUDGET_EXHAUSTED -> {
+                        markIncomplete(unassigned.subList(index, unassigned.size()), issues);
+                        return;
+                    }
+                    case SUGGESTION_FOUND -> addIssue(issues, eventId,
+                            suggestionIssue(problem, eventId, result.suggestion().orElseThrow()));
+                    case PLACEABLE -> addIssue(issues, eventId, diagnosticIssue("PLACEMENT_AVAILABLE",
+                            "Событие можно назначить без изменения остальных назначений", eventId));
+                    case NO_SUGGESTION -> {
+                        // The prechecks, if any, remain as the available explanation.
+                    }
                 }
             } catch (RuntimeException | LinkageError error) {
-                log.warn("Could not explain unassigned event {} in job {}", event.id(), run.jobId(), error);
+                log.warn("Could not explain unassigned event {} in job {}", eventId, run.jobId(), error);
+                markIncomplete(unassigned.subList(index, unassigned.size()), issues);
                 return;
             }
         }
     }
 
+    private static void markIncomplete(List<Long> eventIds, Map<Long, List<ApiIssue>> issues) {
+        eventIds.forEach(eventId -> addIssue(issues, eventId, diagnosticIssue("DIAGNOSTICS_INCOMPLETE",
+                "Диагностика события завершена не полностью. Причина неназначения может быть не установлена", eventId)));
+    }
+
+    private static void addIssue(Map<Long, List<ApiIssue>> issues, long eventId, ApiIssue issue) {
+        issues.computeIfAbsent(eventId, unused -> new ArrayList<>()).add(issue);
+    }
+
+    private static ApiIssue diagnosticIssue(String code, String message, long eventId) {
+        return new ApiIssue(VariantStore.PLACEMENT_DIAGNOSTIC_PREFIX + code, message, IssueSeverity.WARNING,
+                List.of(eventId), List.of(), List.of());
+    }
+
     private static ApiIssue suggestionIssue(Problem problem, long eventId, CpsatExplanation.Suggestion suggestion) {
+        var event = problem.event(eventId);
         var grid = problem.grid();
         var time = SESSION_TIME.withZone(grid.zone());
         String start = time.format(grid.toInstant(suggestion.placement().start()));
-        String message = switch (suggestion.change()) {
+        String changes = suggestion.adjustments().stream().map(adjustment -> switch (adjustment.change()) {
             case ADD_ROOM_EQUIPMENT ->
-                    "Если добавить недостающее оборудование в аудиторию №%d, событие можно поставить %s"
-                            .formatted(suggestion.subjectId(), start);
-            case PROVIDE_LARGER_ROOM ->
-                    "Для слота %s нужна аудитория с тем же оборудованием и вместимостью не менее %d человек"
-                            .formatted(start, problem.event(eventId).participants().size()
-                                    + problem.event(eventId).commission().size());
+                    "добавить недостающее оборудование в аудиторию №%d".formatted(adjustment.subjectId());
+            case PROVIDE_LARGER_ROOM -> "обеспечить для аудитории №%d вместимость не менее %d человек"
+                    .formatted(adjustment.subjectId(), event.participants().size() + event.commission().size());
             case REVIEW_CRITICAL_BUSY_TIME -> {
-                var interval = suggestion.affectedRange().orElseThrow();
-                yield "Если участник №%d сможет освободить интервал %s — %s, событие можно поставить %s"
-                        .formatted(suggestion.subjectId(), time.format(grid.toInstant(interval.start())),
-                                time.format(grid.toInstant(interval.end())), start);
+                var interval = adjustment.affectedRange().orElseThrow();
+                yield "согласовать с участником №%d освобождение интервала %s — %s"
+                        .formatted(adjustment.subjectId(), time.format(grid.toInstant(interval.start())),
+                                time.format(grid.toInstant(interval.end())));
             }
-        };
-        List<Long> people = suggestion.change() == CpsatExplanation.Change.REVIEW_CRITICAL_BUSY_TIME
-                ? List.of(suggestion.subjectId()) : List.of();
-        return new ApiIssue(VariantStore.PLACEMENT_DIAGNOSTIC_PREFIX + suggestion.change().name(), message, IssueSeverity.WARNING,
+        }).collect(Collectors.joining(" и "));
+        var people = suggestion.adjustments().stream()
+                .filter(adjustment -> adjustment.change() == CpsatExplanation.Change.REVIEW_CRITICAL_BUSY_TIME)
+                .map(CpsatExplanation.Adjustment::subjectId).distinct().toList();
+        String code = suggestion.adjustments().size() == 1
+                ? suggestion.adjustments().getFirst().change().name() : "COMBINED_RELAXATION";
+        return new ApiIssue(VariantStore.PLACEMENT_DIAGNOSTIC_PREFIX + code,
+                "Если %s, событие можно поставить %s".formatted(changes, start), IssueSeverity.WARNING,
                 List.of(eventId), people, List.of(suggestion.placement().roomId()));
     }
 

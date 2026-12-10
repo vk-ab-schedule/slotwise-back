@@ -127,7 +127,7 @@ class SolveApiTests {
     }
 
     @Test
-    void anEventWithoutAFittingRoomStaysUnassignedWithItsPrecheckExplanation() throws Exception {
+    void greedyReturnsThePrecheckAndVerifiedRoomSuggestion() throws Exception {
         long consultation = f.consultation(true);
         f.needsEquipment(consultation, "Проектор");
 
@@ -137,7 +137,7 @@ class SolveApiTests {
         String explanation = jdbc.queryForObject("select explanation::text from slotwise.assignment "
                 + "where schedule_variant_id = ? and status = 'UNASSIGNED'", String.class,
                 JsonPath.<Number>read(done, "$.resultId").longValue());
-        assertThat(explanation).contains("NO_ROOM");
+        assertThat(explanation).contains("NO_ROOM", "CPSAT_ADD_ROOM_EQUIPMENT");
     }
 
     @Test
@@ -162,6 +162,22 @@ class SolveApiTests {
                 .map(Number::longValue).containsExactly(f.room);
         mvc.perform(get("/api/variants/" + variant).cookie(api.login(api.account("ORGANIZER"))))
                 .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void returnsBothRequiredChangesAsOneSuggestion() throws Exception {
+        long consultation = f.consultation(true);
+        f.needsEquipment(consultation, "Проектор");
+        jdbc.update("update slotwise.room set capacity = 1 where id = ?", f.room);
+
+        long variant = resultId(awaitCompletion(jobId(solve("GREEDY", 0, null))));
+        var response = mvc.perform(get("/api/variants/{id}", variant).cookie(organizer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.assignments[0].status").value("UNASSIGNED"))
+                .andReturn().getResponse().getContentAsString();
+        assertThat(JsonPath.<List<String>>read(response,
+                "$.assignments[0].issues[?(@.code == 'CPSAT_COMBINED_RELAXATION')].message"))
+                .singleElement().satisfies(message -> assertThat(message).contains("оборудование", "вместимость"));
     }
 
     @Test

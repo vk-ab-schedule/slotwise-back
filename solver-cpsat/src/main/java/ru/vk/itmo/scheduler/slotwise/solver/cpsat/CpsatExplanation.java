@@ -18,7 +18,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 
 /** Checks a single omitted event with all other assignments fixed to the selected variant. */
 public final class CpsatExplanation {
@@ -30,7 +30,13 @@ public final class CpsatExplanation {
         ADD_ROOM_EQUIPMENT, PROVIDE_LARGER_ROOM, REVIEW_CRITICAL_BUSY_TIME
     }
 
-    public record Suggestion(Change change, long subjectId, Optional<SlotRange> affectedRange, Assignment placement) {
+    public record Adjustment(Change change, long subjectId, Optional<SlotRange> affectedRange) {
+    }
+
+    public record Suggestion(List<Adjustment> adjustments, Assignment placement) {
+        public Suggestion {
+            adjustments = List.copyOf(adjustments);
+        }
     }
 
     public record Result(Status status, Optional<Suggestion> suggestion) {
@@ -39,36 +45,63 @@ public final class CpsatExplanation {
         }
     }
 
-    private record Trial(Change change, long subjectId, Optional<SlotRange> affectedRange, Supplier<Problem> input) {
+    private record Trial(Adjustment adjustment, UnaryOperator<Problem> apply) {
     }
 
-    private CpsatExplanation() {
+    public CpsatExplanation() {
+        Loader.loadNativeLibraries();
     }
 
-    public static Result explain(Problem problem, List<Assignment> fixed, long eventId, Duration budget) {
-        long started = System.nanoTime();
-        long budgetNanos = budget.toNanos();
-        long deadline = started + budgetNanos;
+    public Result explain(Problem problem, List<Assignment> fixed, long eventId, Duration budget) {
+        long deadline = System.nanoTime() + budget.toNanos();
         try {
             remaining(deadline);
-            Loader.loadNativeLibraries();
             var target = problem.event(eventId);
             var input = restrictToFixedAssignments(problem, fixed, target);
             if (placement(input, target.id(), deadline).isPresent()) {
                 return new Result(Status.PLACEABLE);
             }
-            for (var trial : trials(input, target)) {
-                remaining(deadline);
-                var confirmed = placement(trial.input().get(), eventId, deadline);
-                if (confirmed.isPresent()) {
-                    var suggestion = new Suggestion(trial.change(), trial.subjectId(), trial.affectedRange(), confirmed.get());
-                    return new Result(Status.SUGGESTION_FOUND, Optional.of(suggestion));
+            var trials = trials(input, target);
+            // Exhaust each smaller cardinality before looking for a larger combination.
+            for (int size = 1; size <= trials.size(); size++) {
+                var selection = new int[size];
+                for (int index = 0; index < size; index++) {
+                    selection[index] = index;
                 }
+                do {
+                    remaining(deadline);
+                    var adjusted = input;
+                    var changes = new ArrayList<Adjustment>(size);
+                    for (int index : selection) {
+                        remaining(deadline);
+                        var trial = trials.get(index);
+                        adjusted = trial.apply().apply(adjusted);
+                        changes.add(trial.adjustment());
+                    }
+                    var confirmed = placement(adjusted, eventId, deadline);
+                    if (confirmed.isPresent()) {
+                        return new Result(Status.SUGGESTION_FOUND,
+                                Optional.of(new Suggestion(changes, confirmed.orElseThrow())));
+                    }
+                } while (advance(selection, trials.size()));
             }
             return new Result(Status.NO_SUGGESTION);
         } catch (BudgetExhaustedException exhausted) {
             return new Result(Status.BUDGET_EXHAUSTED);
         }
+    }
+
+    private static boolean advance(int[] selection, int trialCount) {
+        for (int index = selection.length - 1; index >= 0; index--) {
+            if (selection[index] < trialCount - selection.length + index) {
+                selection[index]++;
+                for (int next = index + 1; next < selection.length; next++) {
+                    selection[next] = selection[next - 1] + 1;
+                }
+                return true;
+            }
+        }
+        return false;
     }
 
     private static Problem restrictToFixedAssignments(Problem problem, List<Assignment> fixed, Event target) {
@@ -91,7 +124,9 @@ public final class CpsatExplanation {
         var solver = new CpSolver();
         solver.getParameters().setNumWorkers(1).setCpModelProbingLevel(0)
                 .setMaxTimeInSeconds(remaining(deadline) / (double) TimeUnit.SECONDS.toNanos(1));
-        return switch (solver.solve(model.model)) {
+        var status = solver.solve(model.model);
+        remaining(deadline);
+        return switch (status) {
             case OPTIMAL, FEASIBLE -> {
                 var assignments = model.assignments(solver::value);
                 if (!ScheduleValidator.validate(input, assignments).feasible()) {
@@ -114,37 +149,39 @@ public final class CpsatExplanation {
                     continue;
                 }
                 if (!room.equipment().containsAll(target.equipment())) {
-                    var equipment = new HashSet<>(room.equipment());
-                    equipment.addAll(target.equipment());
-                    var equipped = new Room(room.id(), room.capacity(), List.copyOf(equipment), room.busy());
-                    trials.add(new Trial(Change.ADD_ROOM_EQUIPMENT, room.id(), Optional.empty(),
-                            () -> replaceRoom(input, equipped)));
+                    var adjustment = new Adjustment(Change.ADD_ROOM_EQUIPMENT, room.id(), Optional.empty());
+                    trials.add(new Trial(adjustment, problem -> updateRoom(problem, room.id(), current -> {
+                        var equipment = new HashSet<>(current.equipment());
+                        equipment.addAll(target.equipment());
+                        return new Room(current.id(), current.capacity(), List.copyOf(equipment), current.busy());
+                    })));
                 }
                 if (room.capacity() < seats) {
-                    var larger = new Room(room.id(), seats, room.equipment(), room.busy());
-                    trials.add(new Trial(Change.PROVIDE_LARGER_ROOM, room.id(), Optional.empty(),
-                            () -> replaceRoom(input, larger)));
+                    var adjustment = new Adjustment(Change.PROVIDE_LARGER_ROOM, room.id(), Optional.empty());
+                    trials.add(new Trial(adjustment, problem -> updateRoom(problem, room.id(), current ->
+                            new Room(current.id(), seats, current.equipment(), current.busy()))));
                 }
             }
         }
         for (long personId : target.participants()) {
             var person = input.person(personId);
-            for (var busy : person.busy()) {
+            for (var busy : person.busy().stream().distinct().toList()) {
                 if (busy.kind() == Person.Busy.Kind.CRITICAL && BusyRules.isHard(person.role(), busy.kind(), target.scope())) {
-                    trials.add(new Trial(Change.REVIEW_CRITICAL_BUSY_TIME, personId, Optional.of(busy.range()),
-                            () -> freePersonalTime(input, person, busy)));
+                    var adjustment = new Adjustment(Change.REVIEW_CRITICAL_BUSY_TIME, personId, Optional.of(busy.range()));
+                    trials.add(new Trial(adjustment, problem -> freePersonalTime(problem, personId, busy)));
                 }
             }
         }
         return trials;
     }
 
-    private static Problem replaceRoom(Problem input, Room updated) {
+    private static Problem updateRoom(Problem input, long roomId, UnaryOperator<Room> update) {
         return input.toBuilder().clearRooms().rooms(input.rooms().stream()
-                .map(room -> room.id() == updated.id() ? updated : room).toList()).build();
+                .map(room -> room.id() == roomId ? update.apply(room) : room).toList()).build();
     }
 
-    private static Problem freePersonalTime(Problem input, Person person, Person.Busy interval) {
+    private static Problem freePersonalTime(Problem input, long personId, Person.Busy interval) {
+        var person = input.person(personId);
         var busy = person.busy().stream().filter(existing -> !existing.equals(interval)).toList();
         var available = new Person(person.id(), person.role(), busy);
         return input.toBuilder().clearPeople().people(input.people().stream()
