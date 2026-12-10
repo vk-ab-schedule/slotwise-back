@@ -20,7 +20,7 @@ class ImportStore {
     private final JdbcTemplate jdbc;
     private final NamedParameterJdbcTemplate namedJdbc;
 
-    void lockImportTables() {
+    void lockCatalogTables() {
         jdbc.execute("""
                 lock table slotwise.account, slotwise.study_group, slotwise.study_group_member,
                     slotwise.room, slotwise.equipment, slotwise.room_equipment, slotwise.discipline,
@@ -206,6 +206,8 @@ class ImportStore {
                 where s.organizer_id in (:accounts)
                    or s.id in (select planning_session_id from slotwise.session_participant where account_id in (:accounts))
                    or s.id in (select planning_session_id from slotwise.session_room where room_id in (:rooms))
+                   or s.id in (select planning_session_id from slotwise.session_selected_group
+                               where study_group_id in (:groups))
                    or s.id in (select planning_session_id from slotwise.event
                                where study_group_id in (:groups) or discipline_id in (:disciplines))
                 """, Map.of("accounts", nonEmpty(accounts), "groups", nonEmpty(groups),

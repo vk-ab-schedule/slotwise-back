@@ -88,7 +88,7 @@ public class ImportService {
     private UniversityImportResponse execute(UniversityImportRequest request, boolean dryRun, boolean allowPartial) {
         // Serialize verification and application against concurrent writes to the university data.
         if (!dryRun) {
-            store.lockImportTables();
+            store.lockCatalogTables();
         }
         var plan = new Plan();
         var sections = new UniversityImportSections(
@@ -283,7 +283,7 @@ public class ImportService {
             // PostgreSQL timestamps have microsecond precision; use the stored precision for identity and validation.
             Instant start = input.start().truncatedTo(ChronoUnit.MICROS);
             Instant end = input.end().truncatedTo(ChronoUnit.MICROS);
-            require(end.isAfter(start) && !start.isBefore(EARLIEST_TIMETABLE_TIME) && end.isBefore(LATEST_TIMETABLE_TIME),
+            require(validTimetableInterval(start, end),
                     ".end", "INVALID_TIMETABLE_INTERVAL", "Use a supported date range with end after start");
             var key = new TimetableKey(input.account(), input.room(), start, end);
             if (!intervals.add(key) || store.hasTimetable(account, room, start, end)) {
@@ -318,6 +318,10 @@ public class ImportService {
 
     private static Long idOf(Row<?> row) {
         return row == null ? null : row.id;
+    }
+
+    static boolean validTimetableInterval(Instant start, Instant end) {
+        return end.isAfter(start) && !start.isBefore(EARLIEST_TIMETABLE_TIME) && end.isBefore(LATEST_TIMETABLE_TIME);
     }
 
     private static void requireRole(Row<Account> row, AccountRole role, String field) {

@@ -27,6 +27,7 @@ import ru.vk.itmo.scheduler.slotwise.solving.SolverJobRunner;
 import ru.vk.itmo.scheduler.slotwise.solving.SolvingService;
 import ru.vk.itmo.scheduler.slotwise.university.ImportService;
 import ru.vk.itmo.scheduler.slotwise.university.UniversityCatalogService;
+import ru.vk.itmo.scheduler.slotwise.university.UniversityCatalogWriteService;
 import ru.vk.itmo.scheduler.slotwise.account.AccountService;
 
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
@@ -77,6 +78,8 @@ public abstract class ApiContractTestBase {
     protected MockMvc mvc;
     @MockitoBean
     private UniversityCatalogService universityCatalog;
+    @MockitoBean
+    private UniversityCatalogWriteService universityCatalogWrite;
 
     @BeforeEach
     void authenticatedContractClient() {

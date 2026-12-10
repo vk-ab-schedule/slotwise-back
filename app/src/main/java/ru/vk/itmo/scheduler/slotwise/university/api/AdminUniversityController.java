@@ -5,6 +5,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.PositiveOrZero;
+import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -18,7 +19,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import ru.vk.itmo.scheduler.slotwise.common.api.ApiPaths;
-import ru.vk.itmo.scheduler.slotwise.common.api.ContractStub;
+import ru.vk.itmo.scheduler.slotwise.university.UniversityCatalogWriteService;
 import ru.vk.itmo.scheduler.slotwise.university.api.dto.CreateUniversityDisciplineRequest;
 import ru.vk.itmo.scheduler.slotwise.university.api.dto.CreateUniversityGroupRequest;
 import ru.vk.itmo.scheduler.slotwise.university.api.dto.CreateUniversityRoomRequest;
@@ -38,17 +39,19 @@ import ru.vk.itmo.scheduler.slotwise.university.api.dto.UpdateUniversityGroupReq
 import ru.vk.itmo.scheduler.slotwise.university.api.dto.UpdateUniversityRoomRequest;
 
 @RestController
+@RequiredArgsConstructor
 @RequestMapping(value = ApiPaths.ADMIN, produces = MediaType.APPLICATION_JSON_VALUE)
 @PreAuthorize("hasRole('ADMIN')")
 @Tag(name = "University administration", description = "ADMIN only; version checks apply only to groups, rooms and disciplines.")
 public class AdminUniversityController {
+    private final UniversityCatalogWriteService catalog;
 
     @PostMapping(value = "/groups", consumes = MediaType.APPLICATION_JSON_VALUE)
     @Operation(operationId = "createUniversityGroup", summary = "Create groups record")
     @ResponseStatus(HttpStatus.CREATED)
     public UniversityGroupResponse createUniversityGroup(
             @Valid @RequestBody CreateUniversityGroupRequest request) {
-        throw ContractStub.notImplemented();
+        return catalog.createGroup(request);
     }
 
     @PutMapping(value = "/groups/{id}", consumes = MediaType.APPLICATION_JSON_VALUE)
@@ -56,7 +59,7 @@ public class AdminUniversityController {
     public UniversityGroupResponse updateUniversityGroup(
             @PathVariable("id") @Min(1) long id,
             @Valid @RequestBody UpdateUniversityGroupRequest request) {
-        throw ContractStub.notImplemented();
+        return catalog.updateGroup(id, request);
     }
 
     @DeleteMapping("/groups/{id}")
@@ -66,7 +69,7 @@ public class AdminUniversityController {
     public void deleteUniversityGroup(
             @PathVariable("id") @Min(1) long id,
             @RequestParam("expectedVersion") @PositiveOrZero long expectedVersion) {
-        throw ContractStub.notImplemented();
+        catalog.deleteGroup(id, expectedVersion);
     }
 
     @PostMapping(value = "/rooms", consumes = MediaType.APPLICATION_JSON_VALUE)
@@ -74,7 +77,7 @@ public class AdminUniversityController {
     @ResponseStatus(HttpStatus.CREATED)
     public UniversityRoomResponse createUniversityRoom(
             @Valid @RequestBody CreateUniversityRoomRequest request) {
-        throw ContractStub.notImplemented();
+        return catalog.createRoom(request);
     }
 
     @PutMapping(value = "/rooms/{id}", consumes = MediaType.APPLICATION_JSON_VALUE)
@@ -82,7 +85,7 @@ public class AdminUniversityController {
     public UniversityRoomResponse updateUniversityRoom(
             @PathVariable("id") @Min(1) long id,
             @Valid @RequestBody UpdateUniversityRoomRequest request) {
-        throw ContractStub.notImplemented();
+        return catalog.updateRoom(id, request);
     }
 
     @DeleteMapping("/rooms/{id}")
@@ -92,7 +95,7 @@ public class AdminUniversityController {
     public void deleteUniversityRoom(
             @PathVariable("id") @Min(1) long id,
             @RequestParam("expectedVersion") @PositiveOrZero long expectedVersion) {
-        throw ContractStub.notImplemented();
+        catalog.deleteRoom(id, expectedVersion);
     }
 
     @PostMapping(value = "/disciplines", consumes = MediaType.APPLICATION_JSON_VALUE)
@@ -100,7 +103,7 @@ public class AdminUniversityController {
     @ResponseStatus(HttpStatus.CREATED)
     public UniversityDisciplineResponse createUniversityDiscipline(
             @Valid @RequestBody CreateUniversityDisciplineRequest request) {
-        throw ContractStub.notImplemented();
+        return catalog.createDiscipline(request);
     }
 
     @PutMapping(value = "/disciplines/{id}", consumes = MediaType.APPLICATION_JSON_VALUE)
@@ -108,7 +111,7 @@ public class AdminUniversityController {
     public UniversityDisciplineResponse updateUniversityDiscipline(
             @PathVariable("id") @Min(1) long id,
             @Valid @RequestBody UpdateUniversityDisciplineRequest request) {
-        throw ContractStub.notImplemented();
+        return catalog.updateDiscipline(id, request);
     }
 
     @DeleteMapping("/disciplines/{id}")
@@ -118,7 +121,7 @@ public class AdminUniversityController {
     public void deleteUniversityDiscipline(
             @PathVariable("id") @Min(1) long id,
             @RequestParam("expectedVersion") @PositiveOrZero long expectedVersion) {
-        throw ContractStub.notImplemented();
+        catalog.deleteDiscipline(id, expectedVersion);
     }
 
     @PostMapping(value = "/equipment", consumes = MediaType.APPLICATION_JSON_VALUE)
@@ -126,7 +129,7 @@ public class AdminUniversityController {
     @ResponseStatus(HttpStatus.CREATED)
     public UniversityEquipmentResponse createUniversityEquipment(
             @Valid @RequestBody UniversityEquipmentRequest request) {
-        throw ContractStub.notImplemented();
+        return catalog.createEquipment(request);
     }
 
     @PutMapping(value = "/equipment/{id}", consumes = MediaType.APPLICATION_JSON_VALUE)
@@ -134,16 +137,16 @@ public class AdminUniversityController {
     public UniversityEquipmentResponse updateUniversityEquipment(
             @PathVariable("id") @Min(1) long id,
             @Valid @RequestBody UniversityEquipmentRequest request) {
-        throw ContractStub.notImplemented();
+        return catalog.updateEquipment(id, request);
     }
 
     @DeleteMapping("/equipment/{id}")
     @Operation(operationId = "deleteUniversityEquipment", summary = "Delete equipment record",
-            description = "Reject records used by events; offer deactivation instead (UX-23).")
+            description = "Reject equipment referenced by rooms, event types or events.")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void deleteUniversityEquipment(
             @PathVariable("id") @Min(1) long id) {
-        throw ContractStub.notImplemented();
+        catalog.deleteEquipment(id);
     }
 
     @PostMapping(value = "/timetable", consumes = MediaType.APPLICATION_JSON_VALUE)
@@ -151,7 +154,7 @@ public class AdminUniversityController {
     @ResponseStatus(HttpStatus.CREATED)
     public UniversityTimetableEntryResponse createUniversityTimetableEntry(
             @Valid @RequestBody UniversityTimetableEntryRequest request) {
-        throw ContractStub.notImplemented();
+        return catalog.createTimetableEntry(request);
     }
 
     @PutMapping(value = "/timetable/{id}", consumes = MediaType.APPLICATION_JSON_VALUE)
@@ -159,16 +162,16 @@ public class AdminUniversityController {
     public UniversityTimetableEntryResponse updateUniversityTimetableEntry(
             @PathVariable("id") @Min(1) long id,
             @Valid @RequestBody UniversityTimetableEntryRequest request) {
-        throw ContractStub.notImplemented();
+        return catalog.updateTimetableEntry(id, request);
     }
 
     @DeleteMapping("/timetable/{id}")
     @Operation(operationId = "deleteUniversityTimetableEntry", summary = "Delete timetable record",
-            description = "Reject records used by events; offer deactivation instead (UX-23).")
+            description = "Remove the busy interval and invalidate affected planning sessions.")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void deleteUniversityTimetableEntry(
             @PathVariable("id") @Min(1) long id) {
-        throw ContractStub.notImplemented();
+        catalog.deleteTimetableEntry(id);
     }
 
     @PostMapping(value = "/teachings", consumes = MediaType.APPLICATION_JSON_VALUE)
@@ -176,7 +179,7 @@ public class AdminUniversityController {
     @ResponseStatus(HttpStatus.CREATED)
     public UniversityTeachingResponse createUniversityTeaching(
             @Valid @RequestBody UniversityTeachingRequest request) {
-        throw ContractStub.notImplemented();
+        return catalog.createTeaching(request);
     }
 
     @DeleteMapping("/teachings/{id}")
@@ -184,7 +187,7 @@ public class AdminUniversityController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void deleteUniversityTeaching(
             @PathVariable("id") @Min(1) long id) {
-        throw ContractStub.notImplemented();
+        catalog.deleteTeaching(id);
     }
 
     @PostMapping(value = "/supervisions", consumes = MediaType.APPLICATION_JSON_VALUE)
@@ -192,7 +195,7 @@ public class AdminUniversityController {
     @ResponseStatus(HttpStatus.CREATED)
     public UniversitySupervisionResponse createUniversitySupervision(
             @Valid @RequestBody UniversitySupervisionRequest request) {
-        throw ContractStub.notImplemented();
+        return catalog.createSupervision(request);
     }
 
     @DeleteMapping("/supervisions/{studentId}/{supervisorId}")
@@ -201,6 +204,6 @@ public class AdminUniversityController {
     public void deleteUniversitySupervision(
             @PathVariable("studentId") @Min(1) long studentId,
             @PathVariable("supervisorId") @Min(1) long supervisorId) {
-        throw ContractStub.notImplemented();
+        catalog.deleteSupervision(studentId, supervisorId);
     }
 }

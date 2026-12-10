@@ -18,6 +18,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -74,6 +75,14 @@ class SessionPreparationStore {
                     }
                     return new Revision(rs.getLong("version"), rs.getLong("input_version"));
                 }).optional().orElseThrow(SessionPreparationStore::missing);
+    }
+
+    List<Long> lockSessionsSelectingGroup(long groupId) {
+        return jdbc.sql("""
+                select s.id from slotwise.planning_session s
+                join slotwise.session_selected_group g on g.planning_session_id = s.id
+                where g.study_group_id = :groupId order by s.id for update of s
+                """).param("groupId", groupId).query(Long.class).list();
     }
 
     long create(long owner, Settings data) {

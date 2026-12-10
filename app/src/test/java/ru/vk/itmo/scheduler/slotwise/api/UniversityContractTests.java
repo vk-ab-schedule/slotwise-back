@@ -68,12 +68,16 @@ class UniversityContractTests extends ApiContractTestBase {
 
     @ParameterizedTest
     @MethodSource("validMutations")
-    void allValidMutationsReturn501RatherThanPretendingToPersist(String method, String path, String body)
+    void validMutationsReturnTheDeclaredSuccessStatus(String method, String path, String body)
             throws Exception {
+        int expectedStatus = switch (method) {
+            case "POST" -> 201;
+            case "PUT" -> 200;
+            case "DELETE" -> 204;
+            default -> throw new IllegalArgumentException(method);
+        };
         mvc.perform(request(HttpMethod.valueOf(method), path).contentType(MediaType.APPLICATION_JSON).content(body))
-                .andExpect(status().isNotImplemented())
-                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
-                .andExpect(jsonPath("$.code").value("NOT_IMPLEMENTED"));
+                .andExpect(status().is(expectedStatus));
     }
 
     @ParameterizedTest
@@ -100,7 +104,7 @@ class UniversityContractTests extends ApiContractTestBase {
         mvc.perform(request(HttpMethod.DELETE, path).param("expectedVersion", "-1"))
                 .andExpect(status().isBadRequest());
         mvc.perform(request(HttpMethod.DELETE, path).param("expectedVersion", "0"))
-                .andExpect(status().isNotImplemented());
+                .andExpect(status().isNoContent());
     }
 
     @ParameterizedTest
@@ -202,6 +206,19 @@ class UniversityContractTests extends ApiContractTestBase {
         for (String resource : List.of("groups", "rooms", "disciplines", "equipment", "timetable")) {
             assertNotNull(document.read("$.paths['/api/admin/" + resource + "'].post.responses['201']"));
             assertNotNull(document.read("$.paths['/api/admin/" + resource + "/{id}'].delete.responses['204']"));
+        }
+        for (String resource : CATALOGS) {
+            String adminPath = "/api/admin/" + resource;
+            paths.forEach((path, operations) -> {
+                if (path.equals(adminPath) || path.startsWith(adminPath + "/")) {
+                    for (String method : List.of("post", "put", "delete")) {
+                        if (operations.containsKey(method)) {
+                            Map<String, Object> responses = document.read("$.paths['" + path + "']." + method + ".responses");
+                            assertFalse(responses.containsKey("501"), path);
+                        }
+                    }
+                }
+            });
         }
         Map<String, Object> capacity = document.read("$.components.schemas.UniversityRoomResponse.properties.capacity");
         assertTrue(isNullable(capacity), "Online rooms expose a required, nullable capacity");
