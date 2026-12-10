@@ -24,6 +24,11 @@ class EventParticipants {
     record Link(long source, long person) {
     }
 
+    void lockCatalogLinks() {
+        // Catalog writers use a conflicting lock before checking whether events refer to these links.
+        jdbc.sql("lock table slotwise.teaching, slotwise.supervision in row exclusive mode").update();
+    }
+
     List<Group> groups(Set<Long> ids) {
         if (ids.isEmpty()) {
             return List.of();
