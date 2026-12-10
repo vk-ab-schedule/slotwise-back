@@ -26,6 +26,7 @@ import ru.vk.itmo.scheduler.slotwise.schedule.api.dto.ScheduleMetrics;
 import ru.vk.itmo.scheduler.slotwise.solver.cpsat.CpsatExplanation;
 import ru.vk.itmo.scheduler.slotwise.solver.cpsat.CpsatSolver;
 import ru.vk.itmo.scheduler.slotwise.solver.greedy.GreedySolver;
+import ru.vk.itmo.scheduler.slotwise.solver.timefold.TimefoldSolver;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Clock;
@@ -59,7 +60,8 @@ public class SolverJobRunner {
 
     private static final Map<SolverAlgorithm, Supplier<SchedulingSolver>> SOLVERS = Map.of(
             SolverAlgorithm.GREEDY, GreedySolver::new,
-            SolverAlgorithm.CP_SAT, () -> new CpsatSolver(new GreedySolver()));
+            SolverAlgorithm.CP_SAT, () -> new CpsatSolver(new GreedySolver()),
+            SolverAlgorithm.TIMEFOLD, () -> new TimefoldSolver(new GreedySolver()));
 
     private final SolverJobRepository jobs;
     private final VariantStore variants;

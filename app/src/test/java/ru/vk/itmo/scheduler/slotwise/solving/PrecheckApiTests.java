@@ -141,7 +141,7 @@ class PrecheckApiTests {
                 .andExpect(status().isForbidden());
         mvc.perform(get("/api/solvers").cookie(owner))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$[?(@.available == true)].algorithm", contains("GREEDY", "CP_SAT")))
+                .andExpect(jsonPath("$[?(@.available == true)].algorithm", contains("GREEDY", "CP_SAT", "TIMEFOLD")))
                 .andExpect(jsonPath("$[?(@.supportsBestBound == true)].algorithm", contains("CP_SAT")));
     }
 

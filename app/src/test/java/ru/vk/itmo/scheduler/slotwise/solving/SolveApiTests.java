@@ -229,13 +229,27 @@ class SolveApiTests {
     }
 
     @Test
-    void rejectsStaleInputUnavailableSolversAndForeignJobs() throws Exception {
+    void timefoldIsAvailableAndPersistsAValidatedDraftWithoutABound() throws Exception {
+        f.consultation(true);
+
+        assertThat(solving.solvers()).anyMatch(descriptor -> descriptor.algorithm() == SolverAlgorithm.TIMEFOLD
+                && descriptor.available());
+        var done = awaitCompletion(jobId(solve("TIMEFOLD", 0, null).andExpect(status().isAccepted())));
+
+        assertThat(JsonPath.<Integer>read(done, "$.quality.unassignedEvents")).isZero();
+        assertThat(JsonPath.<Number>read(done, "$.quality.bestBound")).isNull();
+        assertThat(jdbc.queryForObject("""
+                select status || ':' || (metrics ->> 'hardViolations')
+                from slotwise.schedule_variant where id = ?
+                """, String.class, resultId(done))).isEqualTo("DRAFT:0");
+    }
+
+    @Test
+    void rejectsStaleInputAndForeignJobs() throws Exception {
         f.consultation(true);
 
         solve("GREEDY", 1, null).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("STALE_INPUT_VERSION"));
-        solve("TIMEFOLD", 0, null).andExpect(status().isConflict())
-                .andExpect(jsonPath("$.code").value("SOLVER_UNAVAILABLE"));
         solve("GREEDY", 0, Long.MAX_VALUE).andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value("VARIANT_NOT_FOUND"));
         long job = jobId(solve("GREEDY", 0, null));
