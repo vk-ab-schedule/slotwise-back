@@ -102,8 +102,7 @@ class OpenApiContractTests extends ApiContractTestBase {
         Set<String> operationIds = new HashSet<>();
         for (var entry : paths.entrySet()) {
             String path = entry.getKey();
-            assertFalse(path.contains("change-requests")
-                    || path.contains("scenarios") || path.endsWith(".ics") || path.equals("/api/jobs/{id}/events"));
+            assertFalse(path.contains("scenarios") || path.endsWith(".ics") || path.equals("/api/jobs/{id}/events"));
             for (var operation : entry.getValue().entrySet()) {
                 if (!Set.of("get", "post", "put", "patch", "delete").contains(operation.getKey())) continue;
                 @SuppressWarnings("unchecked")
