@@ -26,6 +26,7 @@ import java.util.stream.Collectors;
 public class VariantStore {
     private final JdbcTemplate jdbc;
     private final JsonMapper json;
+    public static final String PLACEMENT_DIAGNOSTIC_PREFIX = "CPSAT_";
 
     /**
      * @param locked events whose assignment stays fixed in the next calculations
