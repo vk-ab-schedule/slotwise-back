@@ -52,7 +52,7 @@ tasks.register<Test>("exportOpenApi") {
     classpath = sourceSets.test.get().runtimeClasspath
     useJUnitPlatform()
     filter {
-        includeTestsMatching("*OpenApiContractTests.exportsConsumerUsableSpecificationWithoutPostMvpOperations")
+        includeTestsMatching("*OpenApiContractTests.exportsConsumerUsableSpecification")
     }
     val schemaFile = layout.buildDirectory.file("openapi/slotwise.json")
     systemProperty("slotwise.openapi.output", schemaFile.get().asFile.absolutePath)

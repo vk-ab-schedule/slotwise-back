@@ -152,6 +152,19 @@ class SolvingScheduleContractTests extends ApiContractTestBase {
     }
 
     @Test
+    void calendarExportRequiresAnIncreasingInstantRange() throws Exception {
+        mvc.perform(get("/api/me/schedule.ics").accept("text/calendar"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+        mvc.perform(get("/api/me/schedule.ics").accept("text/calendar")
+                        .param("from", "2027-01-01T00:00:00Z").param("to", "2027-01-01T00:00:00Z"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.code").value("INVALID_SCHEDULE_RANGE"));
+    }
+
+    @Test
     void personalScheduleRequiresAnInstantRange() throws Exception {
         mvc.perform(get("/api/me/schedule"))
                 .andExpect(status().isBadRequest())

@@ -1,19 +1,24 @@
 package ru.vk.itmo.scheduler.slotwise.schedule.api;
 
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.headers.Header;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.ErrorResponseException;
 import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import ru.vk.itmo.scheduler.slotwise.auth.AccountPrincipal;
 import ru.vk.itmo.scheduler.slotwise.common.api.ApiPaths;
+import ru.vk.itmo.scheduler.slotwise.common.api.ContractStub;
 import ru.vk.itmo.scheduler.slotwise.schedule.VariantService;
 import ru.vk.itmo.scheduler.slotwise.schedule.api.dto.PersonalScheduleResponse;
 
@@ -21,12 +26,11 @@ import java.time.Instant;
 
 @RestController
 @RequiredArgsConstructor
-@RequestMapping(value = ApiPaths.MY_SCHEDULE, produces = "application/json")
 @Tag(name = "Personal schedule", description = "STUDENT or TEACHER: their own currently published assignments")
 public class PersonalScheduleController {
     private final VariantService variants;
 
-    @GetMapping
+    @GetMapping(value = ApiPaths.MY_SCHEDULE, produces = "application/json")
     @PreAuthorize("hasAnyRole('STUDENT', 'TEACHER')")
     @Operation(operationId = "getPersonalSchedule", summary = "Get my published calendar",
             description = "STUDENT or TEACHER. Identity comes exclusively from the authenticated session; no user "
@@ -40,12 +44,34 @@ public class PersonalScheduleController {
     public PersonalScheduleResponse getPersonalSchedule(@RequestParam("from") Instant from,
                                                         @RequestParam("to") Instant to,
                                                         @AuthenticationPrincipal AccountPrincipal user) {
+        requireValidRange(from, to);
+        return variants.personal(user.getAccountId(), from, to);
+    }
+
+    @GetMapping(value = ApiPaths.MY_SCHEDULE + ".ics", produces = "text/calendar")
+    @PreAuthorize("hasAnyRole('STUDENT', 'TEACHER')")
+    @Operation(operationId = "exportPersonalSchedule", summary = "Download my published calendar as iCalendar",
+            description = "STUDENT or TEACHER. Exports the authenticated person's published assignments overlapping "
+                    + "[from, to), including commission participation. Requires instant boundaries with from < to. "
+                    + "Event times are UTC and event UIDs remain stable after republication. "
+                    + "The file is a snapshot and must be downloaded again after changes.")
+    @ApiResponse(responseCode = "200", description = "UTF-8 iCalendar attachment",
+            content = @Content(mediaType = "text/calendar", schema = @Schema(type = "string")),
+            headers = @Header(name = "Content-Disposition", description = "Attachment named slotwise-schedule.ics",
+                    schema = @Schema(type = "string")))
+    public ResponseEntity<byte[]> exportPersonalSchedule(@RequestParam("from") Instant from,
+                                                          @RequestParam("to") Instant to,
+                                                          @AuthenticationPrincipal AccountPrincipal user) {
+        requireValidRange(from, to);
+        throw ContractStub.notImplemented();
+    }
+
+    private static void requireValidRange(Instant from, Instant to) {
         if (!from.isBefore(to)) {
             ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST,
                     "Начало периода должно быть раньше конца");
             problem.setProperty("code", "INVALID_SCHEDULE_RANGE");
             throw new ErrorResponseException(HttpStatus.BAD_REQUEST, problem, null);
         }
-        return variants.personal(user.getAccountId(), from, to);
     }
 }
