@@ -12,16 +12,23 @@ import org.springframework.transaction.annotation.Transactional;
 import ru.vk.itmo.scheduler.slotwise.common.ApiException;
 import ru.vk.itmo.scheduler.slotwise.common.api.ApiIssue;
 import ru.vk.itmo.scheduler.slotwise.common.api.IssueSeverity;
+import ru.vk.itmo.scheduler.slotwise.domain.Assignment;
+import ru.vk.itmo.scheduler.slotwise.domain.Event;
 import ru.vk.itmo.scheduler.slotwise.domain.Problem;
 import ru.vk.itmo.scheduler.slotwise.domain.TimeGrid;
 import ru.vk.itmo.scheduler.slotwise.domain.precheck.PrecheckIssue;
 import ru.vk.itmo.scheduler.slotwise.domain.precheck.Prechecks;
+import ru.vk.itmo.scheduler.slotwise.domain.reschedule.PartialRescheduler;
 import ru.vk.itmo.scheduler.slotwise.domain.solver.SolveParams;
+import ru.vk.itmo.scheduler.slotwise.domain.validation.Violation;
 import ru.vk.itmo.scheduler.slotwise.planning.CollectionStatus;
 import ru.vk.itmo.scheduler.slotwise.planning.PlanningSessionEntity;
 import ru.vk.itmo.scheduler.slotwise.planning.PlanningSessionRepository;
 import ru.vk.itmo.scheduler.slotwise.solving.api.dto.PrecheckRequest;
 import ru.vk.itmo.scheduler.slotwise.solving.api.dto.PrecheckResponse;
+import ru.vk.itmo.scheduler.slotwise.solving.api.dto.RescheduleAffectedResponse;
+import ru.vk.itmo.scheduler.slotwise.solving.api.dto.RescheduleMode;
+import ru.vk.itmo.scheduler.slotwise.solving.api.dto.RescheduleRequest;
 import ru.vk.itmo.scheduler.slotwise.solving.api.dto.SolveRequest;
 import ru.vk.itmo.scheduler.slotwise.solving.api.dto.SolverDescriptorResponse;
 import ru.vk.itmo.scheduler.slotwise.solving.api.dto.SolverJobResponse;
@@ -32,6 +39,9 @@ import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Prechecks and manual calculations of a session (UX-11). Only the organizer who owns the session may use them.
@@ -106,7 +116,8 @@ public class SolvingService {
         Long baseVariantVersion = baseVariantId == null ? null : loader.lockVariantVersion(baseVariantId, sessionId)
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "VARIANT_NOT_FOUND",
                         "Базовый вариант не найден в этой сессии"));
-        var parameters = new JobParameters(request.timeLimitSeconds(), request.seed(), baseVariantId, baseVariantVersion);
+        var parameters = new JobParameters(request.timeLimitSeconds(), request.seed(), baseVariantId,
+                baseVariantVersion, null, null);
         String parametersJson = json.writeValueAsString(parameters);
         var snapshot = snapshots.findByPlanningSessionIdAndInputVersion(sessionId, session.getInputVersion());
         var completed = snapshot.flatMap(value ->
@@ -116,25 +127,124 @@ public class SolvingService {
         }
         var input = loader.load(session);
         var problem = baseVariantId == null ? input : loader.withBaseline(input, baseVariantId, true);
+        return queueJob(session, user, snapshot.orElse(null), input, problem,
+                problem.pinned().stream().map(Assignment::eventId).collect(Collectors.toSet()),
+                baseVariantId, request.algorithm(), parametersJson,
+                new SolveParams(Duration.ofSeconds(request.timeLimitSeconds()), request.seed()));
+    }
+
+    /**
+     * Lists events affected by current session data relative to a base variant and any conflicting locks (UX-20).
+     */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public RescheduleAffectedResponse rescheduleAffected(long variantId, long user, List<Long> requestedEventIds) {
+        long sessionId = ownedVariantSession(variantId, user);
+        var session = sessions.findById(sessionId).orElseThrow();
+        var input = loader.load(session);
+        Set<Long> requested = validateRequestedEvents(input, requestedEventIds);
+        var base = loader.loadBaseAssignments(input, variantId);
+        var plan = PartialRescheduler.prepare(input, base.valid(), base.lockedEventIds(), requested);
+        var issues = new ArrayList<>(base.invalidPlacementIssues());
+        plan.violations().forEach(v -> issues.add(violationIssue(v.reason().name(), v)));
+        var lockedConflicts = collectLockedConflicts(base, plan);
+        return new RescheduleAffectedResponse(variantId, sessionId, session.getInputVersion(),
+                plan.affectedEventIds(), plan.pinnedEventIds(), List.copyOf(issues), lockedConflicts);
+    }
+
+    /**
+     * Queues a partial rescheduling calculation against an existing variant (M7, UX-20): unaffected events are
+     * pinned in the solver input while only originally locked events remain locked in the resulting draft.
+     */
+    @Transactional
+    public long reschedule(long variantId, long user, RescheduleRequest request) {
+        long sessionId = ownedVariantSession(variantId, user);
+        var session = ownSession(sessionId, user, request.expectedInputVersion(), true);
+        if (!SolverJobRunner.available(request.algorithm())) {
+            throw new ApiException(HttpStatus.CONFLICT, "SOLVER_UNAVAILABLE", "Этот алгоритм пока недоступен");
+        }
+        var active = jobs.findFirstByPlanningSessionIdAndStatusIn(sessionId, ACTIVE);
+        if (active.isPresent()) {
+            return active.get().getId();
+        }
+        long baseVariantVersion = loader.lockVariantVersion(variantId, sessionId)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "VARIANT_NOT_FOUND", "Вариант не найден"));
+        var input = loader.load(session);
+        Set<Long> requested = validateRequestedEvents(input, request.eventIds());
+        var base = loader.loadBaseAssignments(input, variantId);
+        var plan = PartialRescheduler.prepare(input, base.valid(), base.lockedEventIds(), requested);
+        var lockedConflicts = collectLockedConflicts(base, plan);
+        if (!lockedConflicts.isEmpty()) {
+            throw new ApiException(HttpStatus.CONFLICT, "PINNED_CONFLICT",
+                    "Фиксация мешает перестроению: снимите фиксацию с конфликтных событий и повторите запрос",
+                    Map.of("issues", lockedConflicts));
+        }
+        List<Long> sortedRequested = requested.isEmpty() ? null : requested.stream().sorted().toList();
+        var parameters = new JobParameters(request.timeLimitSeconds(), request.seed(), variantId,
+                baseVariantVersion, request.mode(), sortedRequested);
+        String parametersJson = json.writeValueAsString(parameters);
+        var snapshot = snapshots.findByPlanningSessionIdAndInputVersion(sessionId, session.getInputVersion());
+        var completed = snapshot.flatMap(value ->
+                jobs.findCompletedRequest(value.getId(), request.algorithm().name(), parametersJson));
+        if (completed.isPresent()) {
+            return completed.get().getId();
+        }
+        return queueJob(session, user, snapshot.orElse(null), input, plan.problem(), base.lockedEventIds(),
+                variantId, request.algorithm(), parametersJson,
+                new SolveParams(Duration.ofSeconds(request.timeLimitSeconds()), request.seed()));
+    }
+
+    private long queueJob(PlanningSessionEntity session, long user, InputSnapshotEntity existingSnapshot,
+                          Problem input, Problem problem, Set<Long> lockedEventIds, Long baseVariantId,
+                          SolverAlgorithm algorithm, String parametersJson, SolveParams solveParams) {
+        long sessionId = session.getId();
         var nonRespondents = loader.nonRespondents(sessionId);
         boolean incompleteData = collectionOpen(session) || !nonRespondents.isEmpty();
-        long snapshotId = snapshot.orElseGet(() -> snapshots.save(InputSnapshotEntity.create(
-                sessionId, session.getInputVersion(),
-                SNAPSHOT.writeValueAsString(new Snapshot(incompleteData, nonRespondents, input))))).getId();
+        long snapshotId = existingSnapshot != null ? existingSnapshot.getId()
+                : snapshots.save(InputSnapshotEntity.create(sessionId, session.getInputVersion(),
+                        SNAPSHOT.writeValueAsString(new Snapshot(incompleteData, nonRespondents, input)))).getId();
 
         var job = new SolverJobEntity();
         job.setPlanningSessionId(sessionId);
         job.setInputSnapshotId(snapshotId);
         job.setIncompleteData(incompleteData);
-        job.setAlgorithm(request.algorithm());
+        job.setAlgorithm(algorithm);
         job.setParameters(parametersJson);
         job.setStatus(SolverJobStatus.QUEUED);
         job.setRequestedBy(user);
         jobs.saveAndFlush(job);
         runner.submitAfterCommit(new SolverJobRunner.Run(job.getId(), sessionId, snapshotId,
-                baseVariantId, request.algorithm(), problem,
-                new SolveParams(Duration.ofSeconds(request.timeLimitSeconds()), request.seed())));
+                baseVariantId, algorithm, problem, lockedEventIds, solveParams));
         return job.getId();
+    }
+
+    private long ownedVariantSession(long variantId, long user) {
+        return loader.findOwnedVariantSession(variantId, user)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "VARIANT_NOT_FOUND", "Вариант не найден"));
+    }
+
+    private static Set<Long> validateRequestedEvents(Problem input, List<Long> requestedEventIds) {
+        if (requestedEventIds == null || requestedEventIds.isEmpty()) {
+            return Set.of();
+        }
+        Set<Long> known = input.events().stream().map(Event::id).collect(Collectors.toSet());
+        for (long id : requestedEventIds) {
+            if (!known.contains(id)) {
+                throw new ApiException(HttpStatus.NOT_FOUND, "EVENT_NOT_FOUND",
+                        "Событие не найдено среди полных событий сессии");
+            }
+        }
+        return Set.copyOf(requestedEventIds);
+    }
+
+    private static List<ApiIssue> collectLockedConflicts(ProblemLoader.BaseAssignments base, PartialRescheduler.Plan plan) {
+        var conflicts = new ArrayList<>(base.invalidLockIssues());
+        plan.lockedConflicts().forEach(v -> conflicts.add(violationIssue("PINNED_CONFLICT", v)));
+        return List.copyOf(conflicts);
+    }
+
+    private static ApiIssue violationIssue(String code, Violation violation) {
+        return new ApiIssue(code, violation.message(), IssueSeverity.ERROR,
+                violation.eventIds(), violation.personIds(), violation.roomIds());
     }
 
     public SolverJobResponse job(long id, long user) {
@@ -221,7 +331,8 @@ public class SolvingService {
      * Parameters stored with a job; equal parameters of the same input mean the same calculation.
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    record JobParameters(int timeLimitSeconds, long seed, Long baseVariantId, Long baseVariantVersion) {
+    record JobParameters(int timeLimitSeconds, long seed, Long baseVariantId, Long baseVariantVersion,
+                         RescheduleMode rescheduleMode, List<Long> rescheduleEventIds) {
     }
 
     @JsonIgnoreProperties({"peopleById", "roomsById", "eventsById", "pinnedByEvent"})

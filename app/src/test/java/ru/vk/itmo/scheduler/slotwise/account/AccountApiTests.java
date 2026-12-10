@@ -198,18 +198,32 @@ class AccountApiTests {
     }
 
     @Test
-    void rejectsPasswordsLongerThan72Utf8BytesAsAFieldError() throws Exception {
+    void acceptsLongMultibytePasswordsUpTo128CharactersAndRejectsLonger() throws Exception {
         Cookie admin = api.login(api.account("ADMIN"));
         long target = api.accountWithoutPassword("STUDENT");
         var endpoint = put("/api/admin/accounts/" + target + "/password");
         String body = """
                 {"expectedVersion":0,"password":"%s"}
                 """;
-        send(endpoint, admin, body.formatted("я".repeat(37)))
+        String cyrillic = "я".repeat(128);
+        String emoji = "\uD83D\uDD12".repeat(64);
+        send(endpoint, admin, body.formatted("я".repeat(129)))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"))
                 .andExpect(jsonPath("$.fieldErrors[0].field").value("password"));
-        send(endpoint, admin, body.formatted("я".repeat(36))).andExpect(status().isNoContent());
+        send(endpoint, admin, body.formatted(cyrillic)).andExpect(status().isNoContent());
+        String email = jdbc.queryForObject("select email from slotwise.account where id = ?", String.class, target);
+        mvc.perform(post("/api/auth/login").with(api.xsrf()).contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"email":"%s","password":"%s"}
+                                """.formatted(email, cyrillic)))
+                .andExpect(status().isOk());
+        send(endpoint, admin, body.formatted(emoji)).andExpect(status().isNoContent());
+        mvc.perform(post("/api/auth/login").with(api.xsrf()).contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"email":"%s","password":"%s"}
+                                """.formatted(email, emoji)))
+                .andExpect(status().isOk());
     }
 
     @Test
