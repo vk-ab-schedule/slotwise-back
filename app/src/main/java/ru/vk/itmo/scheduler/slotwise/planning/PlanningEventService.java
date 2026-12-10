@@ -51,6 +51,7 @@ public class PlanningEventService {
 
     @Transactional
     public CreateEventsResponse create(long id, long owner, CreateEventsRequest request) {
+        people.lockCatalogLinks();
         requireVersion(sessions.owned(id, owner, true), request.expectedVersion());
         var type = types.get(request.eventTypeId());
         if (!type.active()) {
@@ -133,6 +134,7 @@ public class PlanningEventService {
 
     @Transactional
     public EventResponse update(long id, long event, long owner, UpdateEventRequest request) {
+        people.lockCatalogLinks();
         sessions.owned(id, owner, true);
         var existing = events.get(id, event);
         requireEventVersion(existing, request.expectedVersion());

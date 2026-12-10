@@ -40,8 +40,22 @@ public class OpenApiConfiguration {
             "createAccount",
             "createSession",
             "createSessionEvents",
+            "createUniversityDiscipline",
+            "createUniversityEquipment",
+            "createUniversityGroup",
+            "createUniversityRoom",
+            "createUniversitySupervision",
+            "createUniversityTeaching",
+            "createUniversityTimetableEntry",
             "deleteSessionEvent",
             "exportPersonalSchedule",
+            "deleteUniversityDiscipline",
+            "deleteUniversityEquipment",
+            "deleteUniversityGroup",
+            "deleteUniversityRoom",
+            "deleteUniversitySupervision",
+            "deleteUniversityTeaching",
+            "deleteUniversityTimetableEntry",
             "generateUniversityDemoData",
             "getAccount",
             "getCollection",
@@ -84,7 +98,12 @@ public class OpenApiConfiguration {
             "updateAccount",
             "updateAssignment",
             "updateSession",
-            "updateSessionEvent");
+            "updateSessionEvent",
+            "updateUniversityDiscipline",
+            "updateUniversityEquipment",
+            "updateUniversityGroup",
+            "updateUniversityRoom",
+            "updateUniversityTimetableEntry");
 
     @Bean
     OpenApiCustomizer nullableReferences() {
