@@ -382,22 +382,8 @@ public class VariantService {
     public PersonalScheduleResponse personal(long user, Instant from, Instant to) {
         String timeZone = jdbc.queryForObject("select time_zone from slotwise.account where id = :user",
                 Map.of("user", user), String.class);
-        record Row(long sessionId, long variantId, PublishedEvent snapshot) {
-        }
-        var rows = jdbc.query("""
-                select v.planning_session_id, v.id, a.published_event::text
-                from slotwise.schedule_variant v
-                join slotwise.assignment a on a.schedule_variant_id = v.id and a.status = 'ASSIGNED'
-                where v.status = 'PUBLISHED' and a.starts_at < :to and a.ends_at > :from
-                  and ((a.published_event->'assignment'->'participants') @>
-                            jsonb_build_array(jsonb_build_object('accountId', cast(:user as bigint)))
-                       or (a.published_event->'assignment'->'commissionMembers') @>
-                            jsonb_build_array(jsonb_build_object('accountId', cast(:user as bigint))))
-                order by a.starts_at, a.event_id
-                """, Map.of("user", user, "from", Timestamp.from(from), "to", Timestamp.from(to)), (rs, row) ->
-                new Row(rs.getLong(1), rs.getLong(2), publishedEvent(rs.getString(3))));
-
-        Set<Long> variants = rows.stream().map(Row::variantId).collect(Collectors.toSet());
+        var rows = publishedAssignments(user, from, to);
+        Set<Long> variants = rows.stream().map(PublishedAssignment::variantId).collect(Collectors.toSet());
         var previous = previousPlacements(variants);
         var result = rows.stream().map(row -> {
             var assignment = row.snapshot().assignment();
@@ -412,6 +398,51 @@ public class VariantService {
                     assignment.commissionMembers(), changed);
         }).toList();
         return new PersonalScheduleResponse(from, to, timeZone, result);
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public List<CalendarEvent> personalCalendar(long user, Instant from, Instant to) {
+        var rows = publishedAssignments(user, from, to);
+        if (rows.isEmpty()) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "NO_PUBLISHED_EVENTS",
+                    "В выбранном периоде нет опубликованных событий для экспорта.");
+        }
+
+        Set<Long> sessionIds = rows.stream().map(PublishedAssignment::sessionId).collect(Collectors.toSet());
+        Map<Long, Integer> sequences = new HashMap<>();
+        jdbc.query("""
+                select planning_session_id, count(*)
+                from slotwise.schedule_variant
+                where planning_session_id in (:sessions) and status = 'SUPERSEDED'
+                group by planning_session_id
+                """, Map.of("sessions", sessionIds), rs -> {
+            sequences.put(rs.getLong(1), rs.getInt(2));
+        });
+
+        return rows.stream().map(row -> {
+            var assignment = row.snapshot().assignment();
+            return new CalendarEvent(row.sessionId(), assignment.eventId(), assignment.title(), assignment.room(),
+                    assignment.startsAt(), assignment.endsAt(), row.publishedAt(), sequences.getOrDefault(row.sessionId(), 0));
+        }).toList();
+    }
+
+    private List<PublishedAssignment> publishedAssignments(long user, Instant from, Instant to) {
+        return jdbc.query("""
+                select v.planning_session_id, v.id, v.published_at, a.published_event::text
+                from slotwise.schedule_variant v
+                join slotwise.assignment a on a.schedule_variant_id = v.id and a.status = 'ASSIGNED'
+                where v.status = 'PUBLISHED' and a.starts_at < :to and a.ends_at > :from
+                  and ((a.published_event->'assignment'->'participants') @>
+                            jsonb_build_array(jsonb_build_object('accountId', cast(:user as bigint)))
+                       or (a.published_event->'assignment'->'commissionMembers') @>
+                            jsonb_build_array(jsonb_build_object('accountId', cast(:user as bigint))))
+                order by a.starts_at, a.event_id
+                """, Map.of("user", user, "from", Timestamp.from(from), "to", Timestamp.from(to)), (rs, row) ->
+                new PublishedAssignment(rs.getLong(1), rs.getLong(2), instant(rs, 3), publishedEvent(rs.getString(4))));
+    }
+
+    public record CalendarEvent(long sessionId, long eventId, String title, ScheduleRoomResponse room,
+                                Instant startsAt, Instant endsAt, Instant publishedAt, int sequence) {
     }
 
     private static Assignment edited(long eventId, AssignmentUpdateRequest request, Instant origin, int durationMinutes) {
@@ -724,6 +755,9 @@ public class VariantService {
     }
 
     private record PublishedEvent(String sessionName, AssignmentResponse assignment) {
+    }
+
+    private record PublishedAssignment(long sessionId, long variantId, Instant publishedAt, PublishedEvent snapshot) {
     }
 
     private record CommissionRole(long accountId, boolean chair) {

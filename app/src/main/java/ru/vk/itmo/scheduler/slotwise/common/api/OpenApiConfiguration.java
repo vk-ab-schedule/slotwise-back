@@ -41,6 +41,7 @@ public class OpenApiConfiguration {
             "createSession",
             "createSessionEvents",
             "deleteSessionEvent",
+            "exportPersonalSchedule",
             "generateUniversityDemoData",
             "getAccount",
             "getCollection",

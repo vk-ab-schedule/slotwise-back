@@ -99,7 +99,8 @@ class OpenApiContractTests extends ApiContractTestBase {
                 .andExpect(jsonPath(path + ".operationId").value("exportPersonalSchedule"))
                 .andExpect(jsonPath(path + ".responses['200'].content['text/calendar'].schema.type").value("string"))
                 .andExpect(jsonPath(path + ".responses['200'].headers['Content-Disposition']").exists())
-                .andExpect(jsonPath(path + ".responses['404'].content['application/problem+json']").exists());
+                .andExpect(jsonPath(path + ".responses['404'].content['application/problem+json']").exists())
+                .andExpect(jsonPath(path + ".responses['501']").doesNotExist());
     }
 
     @Test

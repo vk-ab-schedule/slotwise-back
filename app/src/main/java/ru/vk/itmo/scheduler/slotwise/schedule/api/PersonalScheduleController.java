@@ -7,7 +7,11 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -18,10 +22,11 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import ru.vk.itmo.scheduler.slotwise.auth.AccountPrincipal;
 import ru.vk.itmo.scheduler.slotwise.common.api.ApiPaths;
-import ru.vk.itmo.scheduler.slotwise.common.api.ContractStub;
+import ru.vk.itmo.scheduler.slotwise.export.ICalendar;
 import ru.vk.itmo.scheduler.slotwise.schedule.VariantService;
 import ru.vk.itmo.scheduler.slotwise.schedule.api.dto.PersonalScheduleResponse;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 
 @RestController
@@ -63,7 +68,12 @@ public class PersonalScheduleController {
                                                           @RequestParam("to") Instant to,
                                                           @AuthenticationPrincipal AccountPrincipal user) {
         requireValidRange(from, to);
-        throw ContractStub.notImplemented();
+        return ResponseEntity.ok()
+                .contentType(new MediaType("text", "calendar", StandardCharsets.UTF_8))
+                .header(HttpHeaders.CONTENT_DISPOSITION,
+                        ContentDisposition.attachment().filename("slotwise-schedule.ics").build().toString())
+                .cacheControl(CacheControl.noStore())
+                .body(ICalendar.write(variants.personalCalendar(user.getAccountId(), from, to)));
     }
 
     private static void requireValidRange(Instant from, Instant to) {
