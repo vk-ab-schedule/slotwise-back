@@ -167,9 +167,6 @@ public class SolverJobRunner {
                             SolveStatus.valueOf(result.status().name()), result.elapsed().toMillis(), result.penaltyBound());
                     long draftId = variants.saveDraft(new VariantStore.Draft(run.sessionId(), run.snapshotId(), run.jobId(),
                             run.baseVariantId(), run.problem(), result.assignments(), run.lockedEventIds(),
-                            metrics, explanations(run.problem())));
-                            run.baseVariantId(), run.problem(), result.assignments(),
-                            run.problem().pinned().stream().map(Assignment::eventId).collect(Collectors.toSet()),
                             metrics, explanation));
                     job.setCompletedResult(json.writeValueAsString(new SolverJobEntity.CompletedResult(draftId,
                             metrics.solveStatus(), metrics.unassignedEvents(), metrics.penalty(),
