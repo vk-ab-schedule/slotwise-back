@@ -103,7 +103,14 @@ public class ProblemLoader {
                 select b.account_id, b.starts_at, b.ends_at, b.importance from slotwise.busy_interval b
                 join slotwise.session_participant p
                   on p.planning_session_id = b.planning_session_id and p.account_id = b.account_id
-                where b.planning_session_id = :session and p.response_status = 'SUBMITTED'
+                where b.planning_session_id = :session and (
+                    p.response_status = 'SUBMITTED'
+                    or (b.importance = 'CRITICAL' and exists (
+                        select from slotwise.change_request r
+                        where r.planning_session_id = b.planning_session_id and r.requester_id = b.account_id
+                          and r.status = 'ACCEPTED' and r.starts_at = b.starts_at and r.ends_at = b.ends_at
+                    ))
+                )
                 """, params, rs -> {
             long person = rs.getLong(1);
             var kind = Person.Busy.Kind.valueOf(rs.getString(4));

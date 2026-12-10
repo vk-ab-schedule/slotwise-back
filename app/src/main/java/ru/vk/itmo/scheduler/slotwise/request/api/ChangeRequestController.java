@@ -5,6 +5,8 @@ import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -15,15 +17,19 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import ru.vk.itmo.scheduler.slotwise.account.AccountRole;
 import ru.vk.itmo.scheduler.slotwise.auth.AccountPrincipal;
 import ru.vk.itmo.scheduler.slotwise.common.api.ApiPaths;
-import ru.vk.itmo.scheduler.slotwise.common.api.ContractStub;
+import ru.vk.itmo.scheduler.slotwise.request.ChangeRequestService;
 
 import java.util.List;
 
 @RestController
+@RequiredArgsConstructor
 @RequestMapping(value = ApiPaths.SESSIONS + "/{id}/change-requests", produces = "application/json")
 public class ChangeRequestController {
+    private final ChangeRequestService requests;
+
     @GetMapping
     @PreAuthorize("hasAnyRole('STUDENT', 'TEACHER', 'ORGANIZER')")
     @Operation(operationId = "listChangeRequests", summary = "List change requests",
@@ -31,7 +37,7 @@ public class ChangeRequestController {
                     + "Affected events reflect the current publication.")
     public List<ChangeRequestResponse> list(@PathVariable("id") long sessionId,
                                             @AuthenticationPrincipal AccountPrincipal user) {
-        throw ContractStub.notImplemented();
+        return requests.list(sessionId, user.getAccountId(), user.getRole() == AccountRole.ORGANIZER);
     }
 
     @PostMapping("/preview")
@@ -42,7 +48,7 @@ public class ChangeRequestController {
     public ChangeRequestPreview preview(@PathVariable("id") long sessionId,
                                         @Valid @RequestBody ChangeRequestInput request,
                                         @AuthenticationPrincipal AccountPrincipal user) {
-        throw ContractStub.notImplemented();
+        return requests.preview(sessionId, user.getAccountId(), request);
     }
 
     @PostMapping
@@ -57,7 +63,8 @@ public class ChangeRequestController {
     public ResponseEntity<ChangeRequestResponse> create(@PathVariable("id") long sessionId,
                                                         @Valid @RequestBody ChangeRequestInput request,
                                                         @AuthenticationPrincipal AccountPrincipal user) {
-        throw ContractStub.notImplemented();
+        var result = requests.create(sessionId, user.getAccountId(), request);
+        return ResponseEntity.status(result.created() ? HttpStatus.CREATED : HttpStatus.OK).body(result.request());
     }
 
     @PatchMapping("/{requestId}")
@@ -65,9 +72,9 @@ public class ChangeRequestController {
     @Operation(operationId = "decideChangeRequest", summary = "Accept or reject a pending request",
             description = "Only the session owner can decide a pending request at the expected version. Accepting "
                     + "registers critical unavailability and increments inputVersion. The publication remains in effect.")
-    public ChangeRequestResponse decide(@PathVariable("id") long sessionId, @PathVariable long requestId,
+    public ChangeRequestResponse decide(@PathVariable("id") long sessionId, @PathVariable("requestId") long requestId,
                                         @Valid @RequestBody ChangeRequestDecision request,
                                         @AuthenticationPrincipal AccountPrincipal user) {
-        throw ContractStub.notImplemented();
+        return requests.decide(sessionId, requestId, user.getAccountId(), request);
     }
 }
