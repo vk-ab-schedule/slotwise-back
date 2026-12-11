@@ -100,14 +100,17 @@ public class SolvingService {
     }
 
     /**
-     * Queues a calculation. Reuses an existing job for the same input and parameters first, then falls back to a
-     * queued or running job of the session (UX-11).
+     * Queues a manual calculation. Returns an active job first (UX-11), then reuses a matching completed job.
      */
     @Transactional
     public long enqueue(long sessionId, long user, SolveRequest request) {
         var session = ownSession(sessionId, user, request.expectedInputVersion(), true);
         if (!SolverJobRunner.available(request.algorithm())) {
             throw new ApiException(HttpStatus.CONFLICT, "SOLVER_UNAVAILABLE", "Этот алгоритм пока недоступен");
+        }
+        var active = jobs.findFirstByPlanningSessionIdAndStatusInOrderByIdDesc(sessionId, ACTIVE);
+        if (active.isPresent()) {
+            return active.get().getId();
         }
         return enqueue(session, user, request, false);
     }
@@ -131,12 +134,6 @@ public class SolvingService {
                 jobs.findReusableRequest(value.getId(), request.algorithm().name(), parametersJson));
         if (existing.isPresent()) {
             return existing.get().getId();
-        }
-        if (!onCollectionClose) {
-            var active = jobs.findFirstByPlanningSessionIdAndStatusInOrderByIdDesc(sessionId, ACTIVE);
-            if (active.isPresent()) {
-                return active.get().getId();
-            }
         }
         var input = loader.load(session);
         if (onCollectionClose && input.events().isEmpty()) {

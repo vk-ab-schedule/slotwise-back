@@ -22,6 +22,7 @@ import ru.vk.itmo.scheduler.slotwise.account.AccountRepository;
 import ru.vk.itmo.scheduler.slotwise.schedule.VariantService;
 import ru.vk.itmo.scheduler.slotwise.schedule.VariantStore;
 import ru.vk.itmo.scheduler.slotwise.solving.ProblemLoader;
+import ru.vk.itmo.scheduler.slotwise.solving.SolverJobEvents;
 import ru.vk.itmo.scheduler.slotwise.solving.SolverJobRunner;
 import ru.vk.itmo.scheduler.slotwise.solving.SolvingService;
 import ru.vk.itmo.scheduler.slotwise.university.ImportService;
@@ -54,6 +55,8 @@ public abstract class ApiContractTestBase {
     private ProblemLoader problemLoader;
     @MockitoBean
     private SolverJobRunner solverJobRunner;
+    @MockitoBean
+    private SolverJobEvents solverJobEvents;
     @MockitoBean
     private VariantStore variantStore;
     @MockitoBean

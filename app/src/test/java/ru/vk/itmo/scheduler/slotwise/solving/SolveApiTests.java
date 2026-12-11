@@ -219,6 +219,40 @@ class SolveApiTests {
     }
 
     @Test
+    void eventStreamClosesWhenItsLoginSessionIsRevoked() throws Exception {
+        f.consultation(true);
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            started.countDown();
+            if (!release.await(20, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("Test did not release the streaming job");
+            }
+            return invocation.callRealMethod();
+        }).when(runner).solve(argThat(run -> run.sessionId() == f.session));
+
+        long job = jobId(solve("GREEDY", 0, null));
+        String path = "/api/jobs/" + job + "/events";
+        try {
+            assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+            var stream = mvc.perform(get(path).cookie(organizer).accept(MediaType.TEXT_EVENT_STREAM))
+                    .andExpect(request().asyncStarted()).andReturn();
+            mvc.perform(post("/api/auth/logout").cookie(organizer).with(api.xsrf()))
+                    .andExpect(status().isNoContent());
+            mvc.perform(get(path).cookie(organizer).accept(MediaType.TEXT_EVENT_STREAM))
+                    .andExpect(status().isUnauthorized());
+
+            stream.getAsyncResult(5000);
+            String body = mvc.perform(asyncDispatch(stream)).andExpect(status().isOk())
+                    .andReturn().getResponse().getContentAsString();
+            assertThat(body).contains("\"status\":\"RUNNING\"").doesNotContain("\"status\":\"COMPLETED\"");
+        } finally {
+            release.countDown();
+        }
+        awaitCompletion(job, api.login(f.organizer), "COMPLETED");
+    }
+
+    @Test
     void eventStreamIsOwnerOnlyAndEndsWithTheActualJobResult() throws Exception {
         f.consultation(true);
         long job = jobId(solve("GREEDY", 0, null));
@@ -439,7 +473,7 @@ class SolveApiTests {
     }
 
     @Test
-    void prefersMatchingJobThenFallsBackToActiveJobAndQueuesOtherSessions() throws Exception {
+    void prefersActiveJobOverMatchingCompletedJobAndQueuesOtherSessions() throws Exception {
         f.consultation(true);
         var second = new SessionFixture(api, jdbc);
         second.consultation(true);
@@ -465,8 +499,8 @@ class SolveApiTests {
                     .andExpect(jsonPath("$.progress").isNumber());
             solve("GREEDY", 0, null)
                     .andExpect(status().isAccepted())
-                    .andExpect(jsonPath("$.id").value(completed))
-                    .andExpect(jsonPath("$.status").value("COMPLETED"));
+                    .andExpect(jsonPath("$.id").value(active))
+                    .andExpect(jsonPath("$.status").value("RUNNING"));
             solve(f, organizer, "GREEDY", 0, null, 9)
                     .andExpect(status().isAccepted())
                     .andExpect(jsonPath("$.id").value(active))

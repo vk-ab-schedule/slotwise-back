@@ -5,6 +5,7 @@ import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpSession;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
 import lombok.RequiredArgsConstructor;
@@ -72,9 +73,9 @@ public class SolvingController {
     @ResponseStatus(HttpStatus.ACCEPTED)
     @Operation(operationId = "solveSession", summary = "Queue a manual calculation",
             description = "ORGANIZER owner only. A mismatched input version returns 409 STALE_INPUT_VERSION, "
-                    + "and an unavailable algorithm returns 409 SOLVER_UNAVAILABLE. Reuses a queued, running or "
-                    + "completed job for the same input, algorithm, parameters and base variant version first. "
-                    + "Otherwise it returns an active job of the session or queues a new one. A new run records whether collection was open "
+                    + "and an unavailable algorithm returns 409 SOLVER_UNAVAILABLE. Returns an active job of the "
+                    + "session first. Otherwise it reuses a completed job for the same input, algorithm, parameters "
+                    + "and base variant version, or queues a new one. A new run records whether collection was open "
                     + "or responses were missing at launch. Any signed seed is valid. The optional baseVariantId "
                     + "must belong to the session (404 VARIANT_NOT_FOUND). Its assignments provide the S5 baseline "
                     + "and its locks remain in the new draft. Conflicting locks return 409 PINNED_CONFLICT with issues. "
@@ -139,12 +140,14 @@ public class SolvingController {
             description = "ORGANIZER owner only; inaccessible jobs return 404. Each named job event contains a JSON "
                     + "SolverJobResponse, the same shape as getSolverJob. A subscriber receives the current snapshot, "
                     + "then updates including quality and the terminal result. Close EventSource after COMPLETED, FAILED "
-                    + "or CANCELLED. An active stream can reconnect after timeout and receive a fresh snapshot.",
+                    + "or CANCELLED. The stream closes if the login session expires or is revoked. "
+                    + "A client with a valid session can reconnect after timeout and receive a fresh snapshot.",
             responses = @ApiResponse(responseCode = "200", description = "Server-sent job events",
                     content = @Content(mediaType = MediaType.TEXT_EVENT_STREAM_VALUE, schema = @Schema(type = "string"))))
     public ResponseEntity<SseEmitter> streamSolverJob(@PathVariable("id") @Min(1) long id,
-                                                      @AuthenticationPrincipal AccountPrincipal organizer) {
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .header("X-Accel-Buffering", "no").body(jobEvents.stream(id, organizer.getAccountId()));
+                                                      @AuthenticationPrincipal AccountPrincipal organizer,
+                                                      HttpSession loginSession) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).header("X-Accel-Buffering", "no")
+                .body(jobEvents.stream(id, organizer.getAccountId(), loginSession.getId()));
     }
 }
