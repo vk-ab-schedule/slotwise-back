@@ -8,6 +8,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import ru.vk.itmo.scheduler.slotwise.common.ApiException;
 import ru.vk.itmo.scheduler.slotwise.common.api.ApiIssue;
@@ -99,8 +100,8 @@ public class SolvingService {
     }
 
     /**
-     * Queues a calculation. The same request for the same input returns the existing job, and so does any request
-     * while the session already has a queued or running job (UX-11).
+     * Queues a calculation. Reuses an existing job for the same input and parameters first, then falls back to a
+     * queued or running job of the session (UX-11).
      */
     @Transactional
     public long enqueue(long sessionId, long user, SolveRequest request) {
@@ -108,10 +109,16 @@ public class SolvingService {
         if (!SolverJobRunner.available(request.algorithm())) {
             throw new ApiException(HttpStatus.CONFLICT, "SOLVER_UNAVAILABLE", "Этот алгоритм пока недоступен");
         }
-        var active = jobs.findFirstByPlanningSessionIdAndStatusIn(sessionId, ACTIVE);
-        if (active.isPresent()) {
-            return active.get().getId();
-        }
+        return enqueue(session, user, request, false);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Long enqueueAfterCollectionClosed(PlanningSessionEntity session, SolveRequest request) {
+        return enqueue(session, session.getOrganizerId(), request, true);
+    }
+
+    private Long enqueue(PlanningSessionEntity session, long user, SolveRequest request, boolean onCollectionClose) {
+        long sessionId = session.getId();
         Long baseVariantId = request.baseVariantId();
         Long baseVariantVersion = baseVariantId == null ? null : loader.lockVariantVersion(baseVariantId, sessionId)
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "VARIANT_NOT_FOUND",
@@ -120,12 +127,21 @@ public class SolvingService {
                 baseVariantVersion, null, null);
         String parametersJson = json.writeValueAsString(parameters);
         var snapshot = snapshots.findByPlanningSessionIdAndInputVersion(sessionId, session.getInputVersion());
-        var completed = snapshot.flatMap(value ->
-                jobs.findCompletedRequest(value.getId(), request.algorithm().name(), parametersJson));
-        if (completed.isPresent()) {
-            return completed.get().getId();
+        var existing = snapshot.flatMap(value ->
+                jobs.findReusableRequest(value.getId(), request.algorithm().name(), parametersJson));
+        if (existing.isPresent()) {
+            return existing.get().getId();
+        }
+        if (!onCollectionClose) {
+            var active = jobs.findFirstByPlanningSessionIdAndStatusInOrderByIdDesc(sessionId, ACTIVE);
+            if (active.isPresent()) {
+                return active.get().getId();
+            }
         }
         var input = loader.load(session);
+        if (onCollectionClose && input.events().isEmpty()) {
+            return null;
+        }
         var problem = baseVariantId == null ? input : loader.withBaseline(input, baseVariantId, true);
         return queueJob(session, user, snapshot.orElse(null), input, problem,
                 problem.pinned().stream().map(Assignment::eventId).collect(Collectors.toSet()),
@@ -162,7 +178,7 @@ public class SolvingService {
         if (!SolverJobRunner.available(request.algorithm())) {
             throw new ApiException(HttpStatus.CONFLICT, "SOLVER_UNAVAILABLE", "Этот алгоритм пока недоступен");
         }
-        var active = jobs.findFirstByPlanningSessionIdAndStatusIn(sessionId, ACTIVE);
+        var active = jobs.findFirstByPlanningSessionIdAndStatusInOrderByIdDesc(sessionId, ACTIVE);
         if (active.isPresent()) {
             return active.get().getId();
         }
@@ -184,7 +200,7 @@ public class SolvingService {
         String parametersJson = json.writeValueAsString(parameters);
         var snapshot = snapshots.findByPlanningSessionIdAndInputVersion(sessionId, session.getInputVersion());
         var completed = snapshot.flatMap(value ->
-                jobs.findCompletedRequest(value.getId(), request.algorithm().name(), parametersJson));
+                jobs.findReusableRequest(value.getId(), request.algorithm().name(), parametersJson));
         if (completed.isPresent()) {
             return completed.get().getId();
         }
@@ -211,7 +227,7 @@ public class SolvingService {
         job.setParameters(parametersJson);
         job.setStatus(SolverJobStatus.QUEUED);
         job.setRequestedBy(user);
-        jobs.saveAndFlush(job);
+        jobs.save(job);
         runner.submitAfterCommit(new SolverJobRunner.Run(job.getId(), sessionId, snapshotId,
                 baseVariantId, algorithm, problem, lockedEventIds, solveParams));
         return job.getId();

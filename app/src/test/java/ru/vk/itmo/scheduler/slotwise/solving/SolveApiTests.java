@@ -13,12 +13,14 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import ru.vk.itmo.scheduler.slotwise.ApiTestSupport;
 import ru.vk.itmo.scheduler.slotwise.TestcontainersConfiguration;
 import ru.vk.itmo.scheduler.slotwise.domain.solver.SolveResult;
+import ru.vk.itmo.scheduler.slotwise.planning.CollectionDeadlineScheduler;
 import ru.vk.itmo.scheduler.slotwise.solving.api.dto.SolveRequest;
 
 import java.sql.Timestamp;
@@ -36,15 +38,19 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@SpringBootTest
+@SpringBootTest(properties = "slotwise.solving.collection-scan-delay=PT24H")
 @AutoConfigureMockMvc
 @Import(TestcontainersConfiguration.class)
 class SolveApiTests {
@@ -58,6 +64,8 @@ class SolveApiTests {
     PlatformTransactionManager transactions;
     @Autowired
     SolvingService solving;
+    @Autowired
+    CollectionDeadlineScheduler scheduler;
     @MockitoSpyBean
     SolverJobRunner runner;
     @MockitoSpyBean
@@ -71,6 +79,177 @@ class SolveApiTests {
         api = new ApiTestSupport(mvc, jdbc, passwordEncoder);
         f = new SessionFixture(api, jdbc);
         organizer = api.login(f.organizer);
+    }
+
+    @Test
+    void earlyCloseQueuesOneCalculationWithTheDefaultsAndPublishesItsJobId() throws Exception {
+        f.consultation(true);
+        openCollection();
+        jdbc.update("""
+                insert into slotwise.session_rule (planning_session_id, default_algorithm, time_limit_seconds, seed)
+                values (?, 'TIMEFOLD', 1, 7)
+                """, f.session);
+
+        long job = closeCollection(0);
+        assertThat(closeCollection(1)).isEqualTo(job);
+        var done = awaitCompletion(job);
+        assertThat(JsonPath.<Integer>read(done, "$.inputVersion")).isEqualTo(1);
+        assertThat(JsonPath.<String>read(done, "$.algorithm")).isEqualTo("TIMEFOLD");
+        assertThat(JsonPath.<Integer>read(done, "$.parameters.timeLimitSeconds")).isEqualTo(1);
+        assertThat(JsonPath.<Number>read(done, "$.parameters.seed").longValue()).isEqualTo(7);
+        assertThat(resultId(done)).isPositive();
+        assertThat(jdbc.queryForObject("select count(*) from slotwise.solver_job where planning_session_id = ?",
+                Integer.class, f.session)).isEqualTo(1);
+        solve("TIMEFOLD", 1, null).andExpect(jsonPath("$.id").value(job));
+        mvc.perform(get(f.path("collection")).cookie(organizer))
+                .andExpect(jsonPath("$.automaticSolveJobId").value(job));
+    }
+
+    @Test
+    void deadlineClosesCollectionAndQueuesOneJobEvenWhenTwoScansOverlap() throws Exception {
+        f.consultation(true);
+        jdbc.update("""
+                update slotwise.planning_session set collection_starts_at = '2026-01-01Z',
+                    collection_ends_at = '2026-01-10Z' where id = ?
+                """, f.session);
+        doReturn(Instant.parse("2026-01-10T00:00:00Z")).when(clock).instant();
+
+        try (var workers = Executors.newVirtualThreadPerTaskExecutor()) {
+            var first = workers.submit(scheduler::closeExpiredCollections);
+            var second = workers.submit(scheduler::closeExpiredCollections);
+            first.get(10, TimeUnit.SECONDS);
+            second.get(10, TimeUnit.SECONDS);
+        }
+
+        String collection = mvc.perform(get(f.path("collection")).cookie(organizer))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CLOSED"))
+                .andExpect(jsonPath("$.inputVersion").value(1))
+                .andReturn().getResponse().getContentAsString();
+        long job = JsonPath.<Number>read(collection, "$.automaticSolveJobId").longValue();
+        var done = awaitCompletion(job);
+        assertThat(JsonPath.<String>read(done, "$.algorithm")).isEqualTo("GREEDY");
+        assertThat(JsonPath.<Integer>read(done, "$.parameters.timeLimitSeconds")).isEqualTo(60);
+        assertThat(JsonPath.<Integer>read(done, "$.parameters.seed")).isZero();
+        assertThat(JsonPath.<Integer>read(done, "$.inputVersion")).isEqualTo(1);
+        assertThat(jdbc.queryForObject("select count(*) from slotwise.solver_job where planning_session_id = ?",
+                Integer.class, f.session)).isEqualTo(1);
+    }
+
+    @Test
+    void autoSolveQueuesTheClosedSnapshotBehindAnOlderManualRun() throws Exception {
+        f.consultation(true);
+        openCollection();
+        jdbc.update("""
+                insert into slotwise.session_rule (planning_session_id, time_limit_seconds, seed) values (?, 1, 7)
+                """, f.session);
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            started.countDown();
+            if (!release.await(20, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("Test did not release the manual job");
+            }
+            return invocation.callRealMethod();
+        }).when(runner).solve(argThat(run -> run.params().seed() == 8));
+
+        long manual = jobId(solve(f, organizer, "GREEDY", 0, null, 8));
+        long automatic;
+        try {
+            assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+            automatic = closeCollection(0);
+            assertThat(automatic).isNotEqualTo(manual);
+            poll(automatic).andExpect(jsonPath("$.status").value("QUEUED"))
+                    .andExpect(jsonPath("$.inputVersion").value(1));
+            solve("GREEDY", 1, null).andExpect(jsonPath("$.id").value(automatic));
+            jdbc.update("update slotwise.planning_session set input_version = 2 where id = ?", f.session);
+        } finally {
+            release.countDown();
+        }
+        awaitCompletion(manual);
+        assertThat(JsonPath.<Integer>read(awaitCompletion(automatic), "$.inputVersion")).isEqualTo(1);
+    }
+
+    @Test
+    void aFailedAutomaticRunCanBeRetriedManually() throws Exception {
+        f.consultation(true);
+        openCollection();
+        jdbc.update("""
+                insert into slotwise.session_rule (planning_session_id, time_limit_seconds, seed) values (?, 1, 7)
+                """, f.session);
+        doThrow(new IllegalStateException("Test failure"))
+                .when(runner).solve(argThat(run -> run != null && run.sessionId() == f.session));
+        long failed = closeCollection(0);
+        var failure = awaitCompletion(failed, organizer, "FAILED");
+        assertThat(JsonPath.<String>read(failure, "$.error.code")).isEqualTo("SOLVER_FAILED");
+        assertThat(closeCollection(1)).isEqualTo(failed);
+
+        doCallRealMethod().when(runner).solve(argThat(run -> run != null && run.sessionId() == f.session));
+        long retry = jobId(solve("GREEDY", 1, null));
+        assertThat(retry).isNotEqualTo(failed);
+        awaitCompletion(retry);
+    }
+
+    @Test
+    void eventStreamReportsAnActiveJobAndLaterCompletes() throws Exception {
+        f.consultation(true);
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            started.countDown();
+            if (!release.await(20, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("Test did not release the streaming job");
+            }
+            return invocation.callRealMethod();
+        }).when(runner).solve(argThat(run -> run.sessionId() == f.session));
+
+        long job = jobId(solve("GREEDY", 0, null));
+        MvcResult stream;
+        try {
+            assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+            stream = mvc.perform(get("/api/jobs/" + job + "/events").cookie(organizer)
+                            .accept(MediaType.TEXT_EVENT_STREAM))
+                    .andExpect(request().asyncStarted()).andReturn();
+        } finally {
+            release.countDown();
+        }
+        stream.getAsyncResult(5000);
+        String body = mvc.perform(asyncDispatch(stream)).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertThat(body).containsSubsequence("\"status\":\"RUNNING\"", "\"status\":\"COMPLETED\"");
+    }
+
+    @Test
+    void eventStreamIsOwnerOnlyAndEndsWithTheActualJobResult() throws Exception {
+        f.consultation(true);
+        long job = jobId(solve("GREEDY", 0, null));
+        awaitCompletion(job);
+        String path = "/api/jobs/" + job + "/events";
+
+        mvc.perform(get(path).accept(MediaType.TEXT_EVENT_STREAM)).andExpect(status().isUnauthorized());
+        mvc.perform(get(path).cookie(api.login(api.account("STUDENT"))).accept(MediaType.TEXT_EVENT_STREAM))
+                .andExpect(status().isForbidden());
+        mvc.perform(get(path).cookie(api.login(api.account("ORGANIZER"))).accept(MediaType.TEXT_EVENT_STREAM))
+                .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("JOB_NOT_FOUND"));
+        var stream = mvc.perform(get(path).cookie(organizer).accept(MediaType.TEXT_EVENT_STREAM))
+                .andExpect(request().asyncStarted()).andReturn();
+        stream.getAsyncResult(5000);
+        String body = mvc.perform(asyncDispatch(stream)).andExpect(status().isOk())
+                .andExpect(content().contentTypeCompatibleWith(MediaType.TEXT_EVENT_STREAM))
+                .andReturn().getResponse().getContentAsString();
+        assertThat(body).contains("event:job", "\"status\":\"COMPLETED\"", "\"progress\":1.0", "\"resultId\":", "\"quality\":");
+    }
+
+    private void openCollection() {
+        doReturn(Instant.parse("2027-01-05T12:00:00Z")).when(clock).instant();
+    }
+
+    private long closeCollection(long expectedVersion) throws Exception {
+        String response = mvc.perform(post(f.path("collection/close")).cookie(organizer).with(api.xsrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"expectedVersion\":" + expectedVersion + "}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CLOSED"))
+                .andReturn().getResponse().getContentAsString();
+        return JsonPath.<Number>read(response, "$.automaticSolveJobId").longValue();
     }
 
     @Test
@@ -260,7 +439,7 @@ class SolveApiTests {
     }
 
     @Test
-    void returnsTheActiveJobBeforeAnOlderMatchingJobAndQueuesOtherSessions() throws Exception {
+    void prefersMatchingJobThenFallsBackToActiveJobAndQueuesOtherSessions() throws Exception {
         f.consultation(true);
         var second = new SessionFixture(api, jdbc);
         second.consultation(true);
@@ -286,7 +465,12 @@ class SolveApiTests {
                     .andExpect(jsonPath("$.progress").isNumber());
             solve("GREEDY", 0, null)
                     .andExpect(status().isAccepted())
-                    .andExpect(jsonPath("$.id").value(active));
+                    .andExpect(jsonPath("$.id").value(completed))
+                    .andExpect(jsonPath("$.status").value("COMPLETED"));
+            solve(f, organizer, "GREEDY", 0, null, 9)
+                    .andExpect(status().isAccepted())
+                    .andExpect(jsonPath("$.id").value(active))
+                    .andExpect(jsonPath("$.status").value("RUNNING"));
             queued = jobId(solve(second, secondOrganizer, "GREEDY", 0, null, 7)
                     .andExpect(status().isAccepted())
                     .andExpect(jsonPath("$.status").value("QUEUED"))

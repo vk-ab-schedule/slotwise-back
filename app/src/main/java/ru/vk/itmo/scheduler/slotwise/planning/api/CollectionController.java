@@ -36,7 +36,7 @@ public class CollectionController {
     }
 
     @PostMapping("/close")
-    @Operation(operationId = "closeCollection", summary = "Закрыть сбор досрочно", description = "Manual close preserves answers. Does not launch solving automatically in MVP (D-15).")
+    @Operation(operationId = "closeCollection", summary = "Закрыть сбор досрочно", description = "Preserves answers and queues a calculation with session defaults when there are complete events. The response exposes automaticSolveJobId for status and SSE.")
     public CollectionResponse closeCollection(@PathVariable("id") @Min(1) long id, @Valid @RequestBody SessionVersionRequest request, @AuthenticationPrincipal AccountPrincipal user) {
         return service.close(id, user.getAccountId(), request);
     }

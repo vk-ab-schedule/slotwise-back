@@ -110,11 +110,15 @@ class OpenApiContractTests extends ApiContractTestBase {
         var document = JsonPath.parse(json);
         Map<String, Map<String, Object>> paths = document.read("$.paths");
         assertTrue(paths.containsKey("/api/sessions"), "The consumer needs the planning API");
+        String sse = "$.paths['/api/jobs/{id}/events'].get";
+        assertEquals("streamSolverJob", document.read(sse + ".operationId"));
+        assertEquals("string", document.read(sse + ".responses['200'].content['text/event-stream'].schema.type"));
+        assertFalse(document.<Map<String, Object>>read(sse + ".responses").containsKey("501"));
         Set<String> operationIds = new HashSet<>();
         for (var entry : paths.entrySet()) {
             String path = entry.getKey();
             assertFalse(path.contains("change-requests")
-                    || path.contains("scenarios") || path.equals("/api/jobs/{id}/events"));
+                    || path.contains("scenarios"));
             for (var operation : entry.getValue().entrySet()) {
                 if (!Set.of("get", "post", "put", "patch", "delete").contains(operation.getKey())) continue;
                 @SuppressWarnings("unchecked")
