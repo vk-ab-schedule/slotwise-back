@@ -19,8 +19,9 @@ import ru.vk.itmo.scheduler.slotwise.domain.TimeGrid;
 import ru.vk.itmo.scheduler.slotwise.domain.Weights;
 import ru.vk.itmo.scheduler.slotwise.domain.validation.ScheduleValidator;
 import ru.vk.itmo.scheduler.slotwise.planning.BusyIntervalNormalizer;
-import ru.vk.itmo.scheduler.slotwise.planning.PlanningAvailabilityService;
+import ru.vk.itmo.scheduler.slotwise.planning.PlanningRuleDefaults;
 import ru.vk.itmo.scheduler.slotwise.planning.PlanningSessionEntity;
+import ru.vk.itmo.scheduler.slotwise.planning.SessionRuleRepository;
 import ru.vk.itmo.scheduler.slotwise.planning.SessionWorkingDayRepository;
 
 import java.sql.ResultSet;
@@ -55,7 +56,8 @@ public class ProblemLoader {
     private final NamedParameterJdbcTemplate jdbc;
     private final BusyIntervalNormalizer normalizer;
     private final SessionWorkingDayRepository workingDays;
-    private final PlanningAvailabilityService availability;
+    private final SessionRuleRepository sessionRules;
+    private final PlanningRuleDefaults ruleDefaults;
 
     public Problem load(PlanningSessionEntity session) {
         TimeGrid grid = grid(session);
@@ -114,7 +116,7 @@ public class ProblemLoader {
         });
 
         Set<Long> eventIds = events.stream().map(Event::id).collect(Collectors.toSet());
-        var rules = availability.rules(session.getId(), session.getOrganizerId());
+        var rules = ruleDefaults.response(session, sessionRules.findById(session.getId()).orElse(null));
         var weights = rules.weights();
         return Problem.builder()
                 .grid(grid)

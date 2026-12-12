@@ -146,7 +146,7 @@ class PlanningAvailabilityApiTests {
     }
 
     @Test
-    void closedCollectionRejectsSaveAndSubmitAndDoesNotStartSolver() throws Exception {
+    void closedCollectionRejectsSaveAndSubmitAndDoesNotStartSolverWithoutEvents() throws Exception {
         var f = fixture();
         for (int i = 0; i < 2; i++) {
             mvc.perform(post(f.path("collection/close")).cookie(f.ownerCookie()).with(xsrf())

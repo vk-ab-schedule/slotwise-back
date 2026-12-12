@@ -1,11 +1,18 @@
 package ru.vk.itmo.scheduler.slotwise.solving.api;
 
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpSession;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -16,8 +23,10 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import ru.vk.itmo.scheduler.slotwise.auth.AccountPrincipal;
 import ru.vk.itmo.scheduler.slotwise.common.api.ApiPaths;
+import ru.vk.itmo.scheduler.slotwise.solving.SolverJobEvents;
 import ru.vk.itmo.scheduler.slotwise.solving.SolvingService;
 import ru.vk.itmo.scheduler.slotwise.solving.api.dto.PrecheckRequest;
 import ru.vk.itmo.scheduler.slotwise.solving.api.dto.PrecheckResponse;
@@ -33,9 +42,10 @@ import java.util.List;
 @RequiredArgsConstructor
 @RequestMapping(produces = "application/json")
 @PreAuthorize("hasRole('ORGANIZER')")
-@Tag(name = "Solving", description = "ORGANIZER: manual solving and polling for sessions they own")
+@Tag(name = "Solving", description = "ORGANIZER: calculation and job status for owned sessions")
 public class SolvingController {
     private final SolvingService solving;
+    private final SolverJobEvents jobEvents;
 
     @GetMapping(ApiPaths.SOLVERS)
     @Operation(operationId = "listSolvers", summary = "List solver capabilities",
@@ -63,7 +73,7 @@ public class SolvingController {
     @ResponseStatus(HttpStatus.ACCEPTED)
     @Operation(operationId = "solveSession", summary = "Queue a manual calculation",
             description = "ORGANIZER owner only. A mismatched input version returns 409 STALE_INPUT_VERSION, "
-                    + "and an unavailable algorithm returns 409 SOLVER_UNAVAILABLE. Returns any active job of the "
+                    + "and an unavailable algorithm returns 409 SOLVER_UNAVAILABLE. Returns an active job of the "
                     + "session first. Otherwise it reuses a completed job for the same input, algorithm, parameters "
                     + "and base variant version, or queues a new one. A new run records whether collection was open "
                     + "or responses were missing at launch. Any signed seed is valid. The optional baseVariantId "
@@ -123,5 +133,21 @@ public class SolvingController {
         long user = organizer.getAccountId();
         long job = solving.reschedule(id, user, request);
         return solving.job(job, user);
+    }
+
+    @GetMapping(value = ApiPaths.JOBS + "/{id}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    @Operation(operationId = "streamSolverJob", summary = "Stream calculation status and progress",
+            description = "ORGANIZER owner only; inaccessible jobs return 404. Each named job event contains a JSON "
+                    + "SolverJobResponse, the same shape as getSolverJob. A subscriber receives the current snapshot, "
+                    + "then updates including quality and the terminal result. Close EventSource after COMPLETED, FAILED "
+                    + "or CANCELLED. The stream closes if the login session expires or is revoked. "
+                    + "A client with a valid session can reconnect after timeout and receive a fresh snapshot.",
+            responses = @ApiResponse(responseCode = "200", description = "Server-sent job events",
+                    content = @Content(mediaType = MediaType.TEXT_EVENT_STREAM_VALUE, schema = @Schema(type = "string"))))
+    public ResponseEntity<SseEmitter> streamSolverJob(@PathVariable("id") @Min(1) long id,
+                                                      @AuthenticationPrincipal AccountPrincipal organizer,
+                                                      HttpSession loginSession) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).header("X-Accel-Buffering", "no")
+                .body(jobEvents.stream(id, organizer.getAccountId(), loginSession.getId()));
     }
 }
