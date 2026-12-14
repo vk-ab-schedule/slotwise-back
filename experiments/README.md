@@ -4,8 +4,16 @@
 
 Выполняйте команды из корня репозитория. Нужны JDK 25 и Python 3.
 
+**Linux / macOS / Git Bash:**
+
 ~~~bash
 bash ./experiments/run.sh . HEAD
+~~~
+
+**Windows (PowerShell):**
+
+~~~powershell
+.\experiments\run.ps1 . HEAD
 ~~~
 
 По умолчанию скрипт собирает временную копию коммита, прогоняет все три солвера (**greedy**, **CP-SAT**, **Timefold**) с seed `42` и лимитами **1 и 10 секунд** на синтетических наборах (**S, M, TIGHT, L**) и реальных внешних бенчмарках. Каждый полученный результат проверяет общий валидатор `ScheduleValidator`. Бэкенд и PostgreSQL запускать не нужно.
@@ -16,22 +24,37 @@ bash ./experiments/run.sh . HEAD
 - `SEEDS` — список seed через запятую (по умолчанию `42`);
 - `LIMITS` — лимиты в секундах через запятую (по умолчанию `1,10`).
 
-Примеры:
+Примеры (Bash):
 
 ~~~bash
 DATASETS=external LIMITS=1,10 bash ./experiments/run.sh . HEAD ./experiments/results/external
 DATASETS=synthetic SEEDS=1,2,3,4,5 LIMITS=1,10,60 bash ./experiments/run.sh . HEAD ./experiments/results/full
 ~~~
 
+Примеры (PowerShell):
+
+~~~powershell
+$env:DATASETS = "external"; $env:LIMITS = "1,10"; .\experiments\run.ps1 . HEAD .\experiments\results\external
+$env:DATASETS = "L"; $env:LIMITS = "60"; .\experiments\run.ps1 . HEAD .\experiments\results\l-60s
+~~~
+
 После запуска в выходной папке появятся `results.csv`, таблица `quality.md`, журнал `run.log` и `environment.txt`.
 
 ## 2. Построить графики из CSV
+
+**Linux / macOS / Git Bash:**
 
 ~~~bash
 bash ./experiments/plot.sh ./experiments/results/demo/results.csv
 ~~~
 
-При первом построении скрипт создаст своё виртуальное окружение Python и установит Matplotlib. В той же папке появятся `runtime.png` и `runtime.svg`.
+**Windows (PowerShell):**
+
+~~~powershell
+.\experiments\plot.ps1 .\experiments\results\demo\results.csv
+~~~
+
+При первом построении скрипт создаст своё виртуальное окружение Python в `experiments/.venv` и установит Matplotlib. В той же папке появятся `runtime.png` и `runtime.svg`.
 
 В таблице сравнивайте сначала **U** (число неназначенных событий), затем **P** (штраф при одинаковом U). Статус `ERROR_OOM` означает нехватку памяти при Java-куче 2 ГБ.
 
