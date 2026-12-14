@@ -8,7 +8,8 @@ import org.springframework.transaction.annotation.Transactional;
 import ru.vk.itmo.scheduler.slotwise.account.AccountEntity;
 import ru.vk.itmo.scheduler.slotwise.account.AccountRepository;
 import ru.vk.itmo.scheduler.slotwise.account.AccountRole;
-import ru.vk.itmo.scheduler.slotwise.solving.SolverAlgorithm;
+import ru.vk.itmo.scheduler.slotwise.solving.SolvingService;
+import ru.vk.itmo.scheduler.slotwise.solving.api.dto.SolveRequest;
 import ru.vk.itmo.scheduler.slotwise.university.TimetableEntryEntity;
 import ru.vk.itmo.scheduler.slotwise.university.TimetableEntryRepository;
 import tools.jackson.databind.json.JsonMapper;
@@ -19,7 +20,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeMap;
 import java.util.stream.Collectors;
 
 import ru.vk.itmo.scheduler.slotwise.planning.api.dto.BusyCalendar;
@@ -33,23 +33,23 @@ import ru.vk.itmo.scheduler.slotwise.common.api.ApiIssue;
 import ru.vk.itmo.scheduler.slotwise.common.api.IssueSeverity;
 import ru.vk.itmo.scheduler.slotwise.common.api.PersonSummary;
 import ru.vk.itmo.scheduler.slotwise.domain.TimeGrid;
-import ru.vk.itmo.scheduler.slotwise.domain.Weights;
 
 @Service
 @RequiredArgsConstructor
 @Transactional(readOnly = true)
 public class PlanningAvailabilityService {
-    private static final Set<String> WEIGHT_KEYS = Set.of("S1", "S2", "S3", "S4", "S5");
     private final PlanningSessionRepository sessions;
     private final SessionParticipantRepository participants;
     private final BusyIntervalRepository busyIntervals;
     private final SessionWorkingDayRepository workingDays;
     private final SessionRuleRepository rules;
+    private final PlanningRuleDefaults ruleDefaults;
     private final AccountRepository accounts;
     private final TimetableEntryRepository timetable;
     private final BusyIntervalNormalizer normalizer;
     private final JsonMapper json;
     private final Clock clock;
+    private final SolvingService solving;
 
     public BusyCalendar.Response busy(long id, long user) {
         var session = session(id, false);
@@ -131,18 +131,42 @@ public class PlanningAvailabilityService {
         if (status(session) == CollectionStatus.PENDING) {
             throw conflict("COLLECTION_NOT_OPEN", "Сбор ещё не начался");
         }
-        if (session.getCollectionStatus() != CollectionStatus.CLOSED) {
-            session.setCollectionStatus(CollectionStatus.CLOSED);
-            bump(session);
-        }
+        finishCollection(session);
         sessions.flush();
         return collectionResponse(session);
+    }
+
+    List<Long> expiredCollections() {
+        return sessions.findExpiredCollections(clock.instant());
+    }
+
+    @Transactional
+    public void closeExpired(long id) {
+        sessions.findForUpdate(id)
+                .filter(session -> !clock.instant().isBefore(session.getCollectionEndsAt()))
+                .ifPresent(this::finishCollection);
+    }
+
+    private void finishCollection(PlanningSessionEntity session) {
+        if (session.getCollectionStatus() == CollectionStatus.CLOSED) {
+            return;
+        }
+        session.setCollectionStatus(CollectionStatus.CLOSED);
+        bump(session);
+        var settings = ruleDefaults.response(session, rules.findById(session.getId()).orElse(null));
+        var request = new SolveRequest(session.getInputVersion(), settings.defaultAlgorithm(),
+                settings.timeLimitSeconds(), settings.seed(), null);
+        Long jobId = solving.enqueueAfterCollectionClosed(session, request);
+        if (jobId != null) {
+            session.setAutomaticSolveJobId(jobId);
+            session.setAutomaticSolveRequestedAt(clock.instant());
+        }
     }
 
     public SessionRules.Response rules(long id, long user) {
         var session = session(id, false);
         requireOwner(session, user);
-        return rulesResponse(session, rules.findById(id).orElse(null));
+        return ruleDefaults.response(session, rules.findById(id).orElse(null));
     }
 
     @Transactional
@@ -154,7 +178,7 @@ public class PlanningAvailabilityService {
             throw invalid("INVALID_BUFFER", "Буфер должен быть кратен длине слота");
         }
         var entity = rules.findById(id).orElse(null);
-        var before = rulesResponse(session, entity);
+        var before = ruleDefaults.response(session, entity);
         var desired = new SessionRules.Response(session.getVersion(), session.getInputVersion(), TimeGrid.DEFAULT_SLOT_MINUTES, request.weights(),
                 request.roomChangeBufferMinutes(), request.defaultAlgorithm(), request.timeLimitSeconds(), request.seed());
         if (entity == null || !before.equals(desired)) {
@@ -173,7 +197,7 @@ public class PlanningAvailabilityService {
             bump(session);
         }
         sessions.flush();
-        return rulesResponse(session, entity);
+        return ruleDefaults.response(session, entity);
     }
 
     private BusyCalendar.Response busyResponse(PlanningSessionEntity session, SessionParticipantEntity participant) {
@@ -223,27 +247,7 @@ public class PlanningAvailabilityService {
                     account.getPatronymic(), account.getRole()), member.getResponseStatus(), member.getSubmittedAt(), noFreeTime));
         }
         return new CollectionResponse(status(session), session.getCollectionStartsAt(), session.getCollectionEndsAt(),
-                session.getVersion(), session.getInputVersion(), List.copyOf(result));
-    }
-
-    private SessionRules.Response rulesResponse(PlanningSessionEntity session, SessionRuleEntity entity) {
-        var defaults = Weights.DEFAULT;
-        Map<String, Integer> weights = new TreeMap<>(Map.of("S1", defaults.teacherGaps(), "S2", defaults.commissionLoadSpread(),
-                "S3", defaults.undesirableTime(), "S4", defaults.teacherRoomChanges(), "S5", defaults.movedEvents()));
-        if (entity != null) {
-            var stored = json.readTree(entity.getWeights());
-            for (String key : WEIGHT_KEYS) {
-                if (stored.has(key)) {
-                    weights.put(key, stored.get(key).intValue());
-                }
-            }
-        }
-        var contractWeights = new SessionRules.Weights(weights.get("S1"), weights.get("S2"), weights.get("S3"),
-                weights.get("S4"), weights.get("S5"));
-        return new SessionRules.Response(session.getVersion(), session.getInputVersion(), TimeGrid.DEFAULT_SLOT_MINUTES,
-                contractWeights, entity == null ? 15 : entity.getRoomChangeBufferMinutes(),
-                entity == null ? SolverAlgorithm.GREEDY : entity.getDefaultAlgorithm(),
-                entity == null ? 60 : entity.getTimeLimitSeconds(), entity == null ? 0 : entity.getSeed());
+                session.getVersion(), session.getInputVersion(), session.getAutomaticSolveJobId(), List.copyOf(result));
     }
 
     private PlanningSessionEntity session(long id, boolean lock) {

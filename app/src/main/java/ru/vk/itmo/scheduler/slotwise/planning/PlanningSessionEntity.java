@@ -56,6 +56,7 @@ public class PlanningSessionEntity {
     private CollectionStatus collectionStatus;
 
     private Instant automaticSolveRequestedAt;
+    private Long automaticSolveJobId;
 
     @Generated(event = EventType.INSERT, writable = true)
     private Long inputVersion;

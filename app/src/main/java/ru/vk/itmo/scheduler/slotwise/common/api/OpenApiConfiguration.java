@@ -98,6 +98,7 @@ public class OpenApiConfiguration {
             "setAccountPassword",
             "setAccountRole",
             "solveSession",
+            "streamSolverJob",
             "submitMyBusyCalendar",
             "updateAccount",
             "updateAssignment",

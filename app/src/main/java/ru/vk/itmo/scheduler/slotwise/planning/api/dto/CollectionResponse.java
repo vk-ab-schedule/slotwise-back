@@ -15,6 +15,9 @@ public record CollectionResponse(
         @NotNull Instant startsAt, @NotNull Instant endsAt,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long sessionVersion,
         @Schema(requiredMode = Schema.RequiredMode.REQUIRED) long inputVersion,
+        @Schema(requiredMode = Schema.RequiredMode.REQUIRED, nullable = true,
+                description = "Job created or reused when collection closed, if a calculation was requested")
+        Long automaticSolveJobId,
         @NotNull List<ParticipantResponse> participants) {
 
     public record ParticipantResponse(

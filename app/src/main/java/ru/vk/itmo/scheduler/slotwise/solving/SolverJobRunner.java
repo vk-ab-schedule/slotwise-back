@@ -21,6 +21,7 @@ import ru.vk.itmo.scheduler.slotwise.domain.solver.SchedulingSolver;
 import ru.vk.itmo.scheduler.slotwise.domain.solver.SolveParams;
 import ru.vk.itmo.scheduler.slotwise.domain.solver.SolveResult;
 import ru.vk.itmo.scheduler.slotwise.domain.validation.ScheduleValidator;
+import ru.vk.itmo.scheduler.slotwise.planning.PlanningSessionRepository;
 import ru.vk.itmo.scheduler.slotwise.schedule.VariantStore;
 import ru.vk.itmo.scheduler.slotwise.schedule.api.dto.ScheduleMetrics;
 import ru.vk.itmo.scheduler.slotwise.solver.cpsat.CpsatExplanation;
@@ -41,8 +42,9 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -56,6 +58,7 @@ import java.util.stream.Collectors;
 @Component
 public class SolverJobRunner {
 
+    private static final Duration SESSION_RETRY_DELAY = Duration.ofMillis(250);
     private static final DateTimeFormatter SESSION_TIME = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm");
 
     private static final Map<SolverAlgorithm, Supplier<SchedulingSolver>> SOLVERS = Map.of(
@@ -64,25 +67,27 @@ public class SolverJobRunner {
             SolverAlgorithm.TIMEFOLD, () -> new TimefoldSolver(new GreedySolver()));
 
     private final SolverJobRepository jobs;
+    private final PlanningSessionRepository sessions;
     private final VariantStore variants;
     private final TransactionTemplate transaction;
     private final Clock clock;
     private final JsonMapper json;
-    private final ExecutorService executor;
+    private final ScheduledExecutorService executor;
     private final Duration explanationBudget;
     private final ArrayDeque<Run> queue = new ArrayDeque<>();
     private final Map<Long, ProgressListener.Progress> progress = new ConcurrentHashMap<>();
 
-    SolverJobRunner(SolverJobRepository jobs, VariantStore variants, PlatformTransactionManager transactions, Clock clock,
-                    JsonMapper json, @Value("${slotwise.solving.max-concurrent-jobs:1}") int maxConcurrentJobs,
+    SolverJobRunner(SolverJobRepository jobs, PlanningSessionRepository sessions, VariantStore variants,
+                    PlatformTransactionManager transactions, Clock clock, JsonMapper json, @Value("${slotwise.solving.max-concurrent-jobs:1}") int maxConcurrentJobs,
                     @Value("${slotwise.solving.explanation-budget-ms:2000}") long explanationBudgetMs) {
         this.jobs = jobs;
+        this.sessions = sessions;
         this.variants = variants;
         this.transaction = new TransactionTemplate(transactions);
         this.clock = clock;
         this.json = json;
         this.explanationBudget = Duration.ofMillis(explanationBudgetMs);
-        this.executor = Executors.newFixedThreadPool(maxConcurrentJobs, Thread.ofPlatform().name("solver-", 1).factory());
+        this.executor = Executors.newScheduledThreadPool(maxConcurrentJobs, Thread.ofPlatform().name("solver-", 1).factory());
     }
 
     /**
@@ -151,13 +156,23 @@ public class SolverJobRunner {
     private void executeNext() {
         Run run;
         synchronized (queue) {
-            run = queue.removeFirst();
+            run = queue.pollFirst();
+        }
+        if (run == null) {
+            return;
         }
         try {
-            update(run.jobId(), job -> {
-                job.setStatus(SolverJobStatus.RUNNING);
-                job.setStartedAt(clock.instant());
-            });
+            var start = start(run);
+            if (start == Start.WAITING) {
+                synchronized (queue) {
+                    queue.addLast(run);
+                    executor.schedule(this::executeNext, SESSION_RETRY_DELAY.toMillis(), TimeUnit.MILLISECONDS);
+                }
+                return;
+            }
+            if (start == Start.DISCARDED) {
+                return;
+            }
             var result = solve(run);
             Map<Long, List<ApiIssue>> explanation = result.score().isPresent() ? explanations(run, result.assignments()) : Map.of();
             transaction.executeWithoutResult(status -> {
@@ -186,6 +201,27 @@ public class SolverJobRunner {
         } finally {
             progress.remove(run.jobId());
         }
+    }
+
+    private enum Start {
+        RUNNING, WAITING, DISCARDED
+    }
+
+    private Start start(Run run) {
+        return transaction.execute(status -> {
+            // Serialize starting jobs with enqueues for this session, including on another instance.
+            sessions.findForUpdate(run.sessionId()).orElseThrow();
+            var job = jobs.findById(run.jobId()).orElseThrow();
+            if (job.getStatus() != SolverJobStatus.QUEUED) {
+                return Start.DISCARDED;
+            }
+            if (jobs.existsByPlanningSessionIdAndStatus(run.sessionId(), SolverJobStatus.RUNNING)) {
+                return Start.WAITING;
+            }
+            job.setStatus(SolverJobStatus.RUNNING);
+            job.setStartedAt(clock.instant());
+            return Start.RUNNING;
+        });
     }
 
     SolveResult solve(Run run) {
