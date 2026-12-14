@@ -141,6 +141,36 @@ class CpsatSolverTests {
     }
 
     @Test
+    void allowsBackToBackEventsInTheSameRoomWithBufferAndEnforcesShortDurationFallback() {
+        // duration >= buffer -> NoOverlap2D encoding allows back-to-back in same room.
+        Problem sameRoom = problem(new SlotRange(0, 6))
+                .room(new Room(2, 30, List.of(), List.of()))
+                .roomChangeBuffer(2)
+                .person(new Person(1, Person.Role.TEACHER, List.of()))
+                .event(event(1, Event.Scope.INDIVIDUAL, 3, List.of(1L)))
+                .event(event(2, Event.Scope.INDIVIDUAL, 3, List.of(1L)))
+                .pin(new Assignment(1, 0, 1, List.of()))
+                .pin(new Assignment(2, 3, 1, List.of()))
+                .build();
+        SolveResult sameRoomResult = new CpsatSolver().solve(sameRoom, PARAMS, ProgressListener.NONE);
+        assertThat(sameRoomResult.status()).isEqualTo(SolveStatus.OPTIMAL);
+        assertThat(sameRoomResult.score()).contains(new Score(0, 0));
+
+        // duration < buffer -> pairwise fallback rejects too-close room switch.
+        Problem shortSwitch = problem(new SlotRange(0, 4))
+                .room(new Room(2, 30, List.of(), List.of()))
+                .roomChangeBuffer(2)
+                .person(new Person(1, Person.Role.TEACHER, List.of()))
+                .event(event(1, Event.Scope.INDIVIDUAL, 1, List.of(1L)))
+                .event(event(2, Event.Scope.INDIVIDUAL, 1, List.of(1L)))
+                .pin(new Assignment(1, 0, 1, List.of()))
+                .pin(new Assignment(2, 2, 2, List.of()))
+                .build();
+        assertThat(new CpsatSolver().solve(shortSwitch, PARAMS, ProgressListener.NONE).status())
+                .isEqualTo(SolveStatus.NO_SOLUTION);
+    }
+
+    @Test
     void schedulesTheSuccessorEvenIfItsPredecessorMissesTheMaximumDateGap() {
         Problem problem = problem(new SlotRange(0, 2), new SlotRange(576, 578))
                 .person(new Person(1, Person.Role.TEACHER, List.of()))

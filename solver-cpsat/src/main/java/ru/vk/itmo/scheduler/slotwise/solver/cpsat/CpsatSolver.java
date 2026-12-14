@@ -128,7 +128,7 @@ public final class CpsatSolver implements SchedulingSolver {
 
     private void warmStart(Run run, SchedulingSolver baseline) {
         run.checkpoint();
-        long allowance = Math.min(run.remainingNanos(), run.budgetNanos / 10);
+        long allowance = Math.min(run.remainingNanos(), run.budgetNanos / 5);
         if (allowance <= 0) {
             return;
         }

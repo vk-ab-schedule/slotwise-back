@@ -20,6 +20,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalLong;
+import java.util.Set;
 import java.util.SplittableRandom;
 import java.util.function.BooleanSupplier;
 import java.util.stream.IntStream;
@@ -201,38 +202,201 @@ final class PlacementSearch {
 
     private Assignment best(EventOptions item) {
         Event event = item.event();
+        boolean onlineEvent = event.format() == Event.Format.ONLINE;
+        Calendar[] people = item.people();
+        Room[] rooms = item.rooms();
         long bestCost = FORBIDDEN;
         Assignment best = null;
         int ties = 0;
         var panel = new CommissionSelection(item);
+        var participantSlots = new SlotContext[people.length];
+        for (int i = 0; i < people.length; i++) {
+            participantSlots[i] = new SlotContext();
+        }
         for (int start = item.starts().nextSetBit(0); start >= 0; start = item.starts().nextSetBit(start + 1)) {
             if (stopped.getAsBoolean()) {
                 break;
             }
             int end = start + event.duration();
             int day = grid.dayOf(start);
-            if (!dependenciesAllow(event, start, end, day)) {
+            if (!dependenciesAllow(event, start, end, day) || !anyRoomFree(rooms, start, end)) {
                 continue;
             }
-            for (Room room : item.rooms()) {
+            long baseParticipantCost = evaluateParticipantsAtSlot(people, participantSlots, event, start, end, day, onlineEvent);
+            if (baseParticipantCost == FORBIDDEN) {
+                continue;
+            }
+            if (!panel.prepare(start, end, day, onlineEvent)) {
+                continue;
+            }
+            boolean panelPreparedForAllRooms = !panel.roomSensitive();
+            if (panelPreparedForAllRooms && !panel.choose(null, day)) {
+                continue;
+            }
+            boolean genericRoomComputed = false;
+            boolean genericRoomOk = false;
+            long genericPanelCost = 0;
+            List<Long> genericPanelMembers = null;
+            OptionalLong genericPanelChair = OptionalLong.empty();
+            for (Room room : rooms) {
                 if (!free(roomBusy.get(room.id()), start, end)) {
                     continue;
                 }
-                long cost = participantCost(item, start, end, day, room);
-                if (cost == FORBIDDEN || !panel.choose(start, end, day, room)) {
+                long participantRoomDelta = participantRoomDelta(people, participantSlots, start, end, day, room);
+                if (participantRoomDelta == FORBIDDEN) {
                     continue;
                 }
-                cost += panel.cost;
-                if (cost < bestCost) {
-                    bestCost = cost;
+                long panelCost;
+                List<Long> panelMembers;
+                OptionalLong panelChair;
+                if (panelPreparedForAllRooms) {
+                    panelCost = panel.cost;
+                    panelMembers = null;
+                    panelChair = panel.chair();
+                } else if (!panel.touchesRoom(room.id())) {
+                    if (!genericRoomComputed) {
+                        genericRoomComputed = true;
+                        genericRoomOk = panel.choose(room, day);
+                        if (genericRoomOk) {
+                            genericPanelCost = panel.cost;
+                            genericPanelMembers = panel.members();
+                            genericPanelChair = panel.chair();
+                        }
+                    }
+                    if (!genericRoomOk) {
+                        continue;
+                    }
+                    panelCost = genericPanelCost;
+                    panelMembers = genericPanelMembers;
+                    panelChair = genericPanelChair;
+                } else {
+                    if (!panel.choose(room, day)) {
+                        continue;
+                    }
+                    panelCost = panel.cost;
+                    panelMembers = null;
+                    panelChair = panel.chair();
+                }
+                long totalCost = baseParticipantCost + participantRoomDelta + panelCost;
+                if (totalCost < bestCost) {
+                    bestCost = totalCost;
                     ties = 0;
                 }
-                if (cost == bestCost && random.nextInt(++ties) == 0) {
-                    best = new Assignment(event.id(), start, room.id(), panel.members(), panel.chair());
+                if (totalCost == bestCost && random.nextInt(++ties) == 0) {
+                    best = new Assignment(event.id(), start, room.id(),
+                            panelMembers != null ? panelMembers : panel.members(), panelChair);
                 }
             }
         }
         return best;
+    }
+
+    private boolean anyRoomFree(Room[] rooms, int start, int end) {
+        for (Room room : rooms) {
+            if (free(roomBusy.get(room.id()), start, end)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private long evaluateParticipantsAtSlot(Calendar[] people, SlotContext[] contexts, Event event,
+                                            int start, int end, int day, boolean onlineEvent) {
+        long total = 0;
+        for (int i = 0; i < people.length; i++) {
+            long base = evaluateAtSlot(people[i], contexts[i], event, start, end, day, onlineEvent);
+            if (base == FORBIDDEN) {
+                return FORBIDDEN;
+            }
+            total += base;
+        }
+        return total;
+    }
+
+    private long participantRoomDelta(Calendar[] people, SlotContext[] contexts, int start, int end, int day, Room room) {
+        if (room.online()) {
+            return 0;
+        }
+        long delta = 0;
+        for (int i = 0; i < people.length; i++) {
+            long roomCost = roomDelta(people[i], contexts[i], start, end, day, room);
+            if (roomCost == FORBIDDEN) {
+                return FORBIDDEN;
+            }
+            delta += roomCost;
+        }
+        return delta;
+    }
+
+    private long evaluateAtSlot(Calendar calendar, SlotContext context, Event event,
+                                int start, int end, int day, boolean onlineEvent) {
+        context.previous = null;
+        context.next = null;
+        context.hasSameDay = false;
+        if (!free(calendar.hard(event.scope()), start, end) || !free(calendar.occupied, start, end)) {
+            return FORBIDDEN;
+        }
+        boolean teacher = calendar.person.role() == Person.Role.TEACHER;
+        boolean checkPrep = !teacher && event.preparationDays() > 0;
+        boolean checkNeighbors = !onlineEvent
+                && (problem.roomChangeBuffer() > 0 || teacher && problem.weights().teacherRoomChanges() > 0);
+        boolean checkGaps = teacher && problem.weights().teacherGaps() > 0;
+        int earliest = Integer.MAX_VALUE;
+        int latest = -1;
+        Placed previous = null;
+        Placed next = null;
+        if (checkPrep || checkNeighbors || checkGaps) {
+            for (Placed other : calendar.assignments) {
+                if (checkPrep && other.preparation() > 0
+                        && Math.abs(day - other.day()) < Math.max(event.preparationDays(), other.preparation())) {
+                    return FORBIDDEN;
+                }
+                if (other.day() == day) {
+                    earliest = Math.min(earliest, other.start());
+                    latest = Math.max(latest, other.end());
+                }
+                if (checkNeighbors && !other.room().online()) {
+                    if (other.end() <= start && (previous == null || other.end() > previous.end())) {
+                        previous = other;
+                    }
+                    if (other.start() >= end && (next == null || other.start() < next.start())) {
+                        next = other;
+                    }
+                }
+            }
+        }
+        context.previous = previous;
+        context.next = next;
+        context.hasSameDay = latest >= 0;
+
+        long total = (long) calendar.soft(event.scope(), start, end) * grid.slotMinutes() * problem.weights().undesirableTime();
+        if (checkGaps && latest >= 0) {
+            int gapDelta = Math.max(latest, end) - Math.min(earliest, start) - (latest - earliest) - (end - start);
+            total += (long) gapDelta * grid.slotMinutes() * problem.weights().teacherGaps();
+        }
+        return total;
+    }
+
+    private long roomDelta(Calendar calendar, SlotContext context, int start, int end, int day, Room room) {
+        Placed previous = context.previous;
+        Placed next = context.next;
+        if (previous == null && next == null) {
+            return 0;
+        }
+        int buffer = problem.roomChangeBuffer();
+        if ((previous != null && previous.room().id() != room.id() && start - previous.end() < buffer)
+                || (next != null && next.room().id() != room.id() && next.start() - end < buffer)) {
+            return FORBIDDEN;
+        }
+        if (calendar.person.role() == Person.Role.TEACHER && context.hasSameDay) {
+            boolean from = previous != null && previous.day() == day;
+            boolean to = next != null && next.day() == day;
+            int switches = (from && previous.room().id() != room.id() ? 1 : 0)
+                    + (to && next.room().id() != room.id() ? 1 : 0)
+                    - (from && to && previous.room().id() != next.room().id() ? 1 : 0);
+            return (long) switches * problem.weights().teacherRoomChanges();
+        }
+        return 0;
     }
 
     private boolean dependenciesAllow(Event event, int start, int end, int day) {
@@ -251,66 +415,14 @@ final class PlacementSearch {
         return true;
     }
 
-    private long participantCost(EventOptions item, int start, int end, int day, Room room) {
-        long total = 0;
-        for (Calendar calendar : item.people()) {
-            long cost = cost(calendar, item.event(), start, end, day, room);
-            if (cost == FORBIDDEN) {
-                return FORBIDDEN;
-            }
-            total += cost;
-        }
-        return total;
-    }
-
     private long cost(Calendar calendar, Event event, int start, int end, int day, Room room) {
-        if (!free(calendar.hard(event.scope()), start, end)) {
+        SlotContext context = new SlotContext();
+        long base = evaluateAtSlot(calendar, context, event, start, end, day, room.online());
+        if (base == FORBIDDEN) {
             return FORBIDDEN;
         }
-        boolean teacher = calendar.person.role() == Person.Role.TEACHER;
-        int earliest = Integer.MAX_VALUE;
-        int latest = -1;
-        Placed previous = null;
-        Placed next = null;
-        for (Placed other : calendar.assignments) {
-            if (start < other.end() && other.start() < end) {
-                return FORBIDDEN;
-            }
-            if (!teacher && event.preparationDays() > 0 && other.preparation() > 0
-                    && Math.abs(day - other.day()) < Math.max(event.preparationDays(), other.preparation())) {
-                return FORBIDDEN;
-            }
-            if (other.day() == day) {
-                earliest = Math.min(earliest, other.start());
-                latest = Math.max(latest, other.end());
-            }
-            if (!room.online() && !other.room().online()) {
-                if (other.end() <= start && (previous == null || other.end() > previous.end())) {
-                    previous = other;
-                }
-                if (other.start() >= end && (next == null || other.start() < next.start())) {
-                    next = other;
-                }
-            }
-        }
-        if ((previous != null && previous.room().id() != room.id() && start - previous.end() < problem.roomChangeBuffer())
-                || (next != null && next.room().id() != room.id() && next.start() - end < problem.roomChangeBuffer())) {
-            return FORBIDDEN;
-        }
-        long total = (long) calendar.soft(event.scope(), start, end) * grid.slotMinutes() * problem.weights().undesirableTime();
-        if (teacher && latest >= 0) {
-            int gapDelta = Math.max(latest, end) - Math.min(earliest, start) - (latest - earliest) - (end - start);
-            total += (long) gapDelta * grid.slotMinutes() * problem.weights().teacherGaps();
-            if (!room.online()) {
-                boolean from = previous != null && previous.day() == day;
-                boolean to = next != null && next.day() == day;
-                int switches = (from && previous.room().id() != room.id() ? 1 : 0)
-                        + (to && next.room().id() != room.id() ? 1 : 0)
-                        - (from && to && previous.room().id() != next.room().id() ? 1 : 0);
-                total += (long) switches * problem.weights().teacherRoomChanges();
-            }
-        }
-        return total;
+        long delta = room.online() ? 0 : roomDelta(calendar, context, start, end, day, room);
+        return delta == FORBIDDEN ? FORBIDDEN : base + delta;
     }
 
     private void occupy(Assignment assignment) {
@@ -322,9 +434,11 @@ final class PlacementSearch {
         if (!room.online()) {
             roomBusy.get(room.id()).set(start, item.end());
         }
-        event.participants().forEach(person -> calendars.get(person).assignments.add(item));
+        for (long person : event.participants()) {
+            calendars.get(person).add(item);
+        }
         for (long member : assignment.commission()) {
-            calendars.get(member).assignments.add(item);
+            calendars.get(member).add(item);
             var pool = problem.commissionPool();
             for (int i = 0; i < pool.size(); i++) {
                 if (pool.get(i).personId() == member) {
@@ -350,14 +464,22 @@ final class PlacementSearch {
                                 BitSet starts, long count, long tie) {
     }
 
+    private static final class SlotContext {
+        Placed previous;
+        Placed next;
+        boolean hasSameDay;
+    }
+
     private static final class Calendar {
         private final Person person;
         private final BitSet[] hard = new BitSet[Event.Scope.values().length];
         private final int[][] softPrefix = new int[Event.Scope.values().length][];
+        private final BitSet occupied;
         private final List<Placed> assignments = new ArrayList<>();
 
         Calendar(Person person, int slots) {
             this.person = person;
+            this.occupied = new BitSet(slots);
             for (Event.Scope scope : Event.Scope.values()) {
                 var blocked = new BitSet();
                 int[] prefix = new int[slots + 1];
@@ -379,6 +501,11 @@ final class PlacementSearch {
             }
         }
 
+        void add(Placed item) {
+            assignments.add(item);
+            occupied.set(item.start(), item.end());
+        }
+
         BitSet hard(Event.Scope scope) {
             return hard[scope.ordinal()];
         }
@@ -395,6 +522,8 @@ final class PlacementSearch {
      */
     private final class CommissionSelection {
         private final EventOptions options;
+        private final long[] baseCosts;
+        private final SlotContext[] contexts;
         private final long[] costs;
         private final int[] byCost;
         private final int[] candidateByPool = new int[workloads.length];
@@ -403,15 +532,25 @@ final class PlacementSearch {
         private final int[] lowerBounds;
         private final int[] upperBounds;
         private final int startingSpread;
+        private final Set<Long> touchedRooms = new HashSet<>();
+        private int slotStart;
+        private int slotEnd;
+        private boolean roomSensitive;
         private long cost;
         private OptionalLong chair;
 
         CommissionSelection(EventOptions options) {
             this.options = options;
-            costs = new long[options.candidates().size()];
-            byCost = new int[costs.length];
+            int candidateCount = options.candidates().size();
+            baseCosts = new long[candidateCount];
+            contexts = new SlotContext[candidateCount];
+            for (int i = 0; i < candidateCount; i++) {
+                contexts[i] = new SlotContext();
+            }
+            costs = new long[candidateCount];
+            byCost = new int[candidateCount];
             Arrays.fill(candidateByPool, -1);
-            for (int i = 0; i < costs.length; i++) {
+            for (int i = 0; i < candidateCount; i++) {
                 candidateByPool[options.candidates().get(i).poolIndex()] = i;
             }
             int[] loads = workloads.clone();
@@ -441,7 +580,56 @@ final class PlacementSearch {
                     Arrays.stream(loads).map(load -> Math.max(maximum, load + duration))).distinct().toArray();
         }
 
-        boolean choose(int start, int end, int day, Room room) {
+        boolean prepare(int start, int end, int day, boolean onlineEvent) {
+            slotStart = start;
+            slotEnd = end;
+            roomSensitive = false;
+            touchedRooms.clear();
+            var event = options.event();
+            int seats = event.commission().size();
+            if (seats == 0) {
+                cost = 0;
+                chair = OptionalLong.empty();
+                return true;
+            }
+            int buffer = problem.roomChangeBuffer();
+            boolean switchesWeighted = problem.weights().teacherRoomChanges() > 0;
+            int available = 0;
+            boolean hasChair = !event.commission().chairRequired();
+            for (int i = 0; i < baseCosts.length; i++) {
+                var candidate = options.candidates().get(i);
+                long base = evaluateAtSlot(candidate.calendar(), contexts[i], event, start, end, day, onlineEvent);
+                baseCosts[i] = base;
+                if (base == FORBIDDEN) {
+                    continue;
+                }
+                available++;
+                hasChair |= candidate.member().canChair();
+                if (!onlineEvent) {
+                    Placed prev = contexts[i].previous;
+                    if (prev != null && (start - prev.end() < buffer || switchesWeighted && prev.day() == day)) {
+                        roomSensitive = true;
+                        touchedRooms.add(prev.room().id());
+                    }
+                    Placed next = contexts[i].next;
+                    if (next != null && (next.start() - end < buffer || switchesWeighted && next.day() == day)) {
+                        roomSensitive = true;
+                        touchedRooms.add(next.room().id());
+                    }
+                }
+            }
+            return available >= seats && hasChair;
+        }
+
+        boolean touchesRoom(long roomId) {
+            return touchedRooms.contains(roomId);
+        }
+
+        boolean roomSensitive() {
+            return roomSensitive;
+        }
+
+        boolean choose(Room room, int day) {
             cost = 0;
             chair = OptionalLong.empty();
             var event = options.event();
@@ -452,11 +640,19 @@ final class PlacementSearch {
             int eligible = 0;
             boolean hasChair = false;
             for (int i = 0; i < costs.length; i++) {
-                var candidate = options.candidates().get(i);
-                costs[i] = PlacementSearch.this.cost(candidate.calendar(), event, start, end, day, room);
-                if (costs[i] == FORBIDDEN) {
+                long base = baseCosts[i];
+                if (base == FORBIDDEN) {
+                    costs[i] = FORBIDDEN;
                     continue;
                 }
+                var candidate = options.candidates().get(i);
+                long delta = room == null || room.online() ? 0
+                        : roomDelta(candidate.calendar(), contexts[i], slotStart, slotEnd, day, room);
+                if (delta == FORBIDDEN) {
+                    costs[i] = FORBIDDEN;
+                    continue;
+                }
+                costs[i] = base + delta;
                 hasChair |= candidate.member().canChair();
                 int at = eligible++;
                 while (at > 0 && costs[byCost[at - 1]] > costs[i]) {

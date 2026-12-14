@@ -12,6 +12,7 @@ import ru.vk.itmo.scheduler.slotwise.domain.Problem;
 import ru.vk.itmo.scheduler.slotwise.domain.Weights;
 import ru.vk.itmo.scheduler.slotwise.solver.cpsat.CpsatModel.Attendance;
 import ru.vk.itmo.scheduler.slotwise.solver.cpsat.CpsatModel.Placement;
+import ru.vk.itmo.scheduler.slotwise.solver.cpsat.exception.BudgetExhaustedException;
 
 import java.util.ArrayList;
 import java.util.BitSet;
@@ -26,12 +27,15 @@ import java.util.Map;
  */
 final class CpsatObjective {
     private static final long[] NO_BUSY_TIME = new long[0];
+    /** Guards heap against quadratic O(teachers * events^2) transition circuits on very large models. */
+    private static final long MAX_TRANSITION_ARCS = 1_500_000L;
 
     private final CpModel model;
     private final Problem problem;
     private final LinearExprBuilder penalty = LinearExpr.newBuilder();
     private final Map<EventPair, Literal> roomChanges = new HashMap<>();
     private final Map<Integer, BitSet> workingDays = new LinkedHashMap<>();
+    private long transitionArcs;
 
     CpsatObjective(CpsatModel schedule, Runnable checkpoint) {
         model = schedule.model;
@@ -225,6 +229,12 @@ final class CpsatObjective {
             return;
         }
 
+        long teacherArcs = (long) onsite.size() * (onsite.size() - 1);
+        transitionArcs += teacherArcs;
+        if (transitionArcs > MAX_TRANSITION_ARCS) {
+            throw new BudgetExhaustedException("Phase 2 transition model exceeds memory budget (" + transitionArcs + " arcs)");
+        }
+
         // Strict time ordering makes the circuit into a chronological path through the assigned onsite events.
         var circuit = model.addCircuit();
         circuit.addArc(0, 0, none(onsite.stream().map(Attendance::present).toList()));
@@ -249,7 +259,10 @@ final class CpsatObjective {
                 if (canChangeRoomOnSameDay(a, b)) {
                     EventPair pair = i < j ? new EventPair(a, b) : new EventPair(b, a);
                     Literal change = roomChanges.computeIfAbsent(pair, this::roomChangeOnSameDay);
-                    penalty.addTerm(both(next, change), weight);
+                    // Minimization with positive weight only needs the lower bound: next AND change => penalized.
+                    Literal penalized = model.newBoolVar("room_change");
+                    model.addBoolOr(new Literal[]{next.not(), change.not(), penalized});
+                    penalty.addTerm(penalized, weight);
                 }
             }
         }
