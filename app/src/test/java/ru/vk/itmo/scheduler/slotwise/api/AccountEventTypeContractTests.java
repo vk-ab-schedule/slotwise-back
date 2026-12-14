@@ -24,7 +24,6 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.request;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -53,12 +52,7 @@ class AccountEventTypeContractTests extends ApiContractTestBase {
         if (body != null) {
             operation.contentType(MediaType.APPLICATION_JSON).content(body);
         }
-        var result = mvc.perform(operation).andExpect(status().is(expectedStatus.value()));
-        if (expectedStatus == HttpStatus.NOT_IMPLEMENTED) {
-            result.andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
-                    .andExpect(jsonPath("$.status").value(501))
-                    .andExpect(jsonPath("$.code").value("NOT_IMPLEMENTED"));
-        }
+        mvc.perform(operation).andExpect(status().is(expectedStatus.value()));
     }
 
     static Stream<Arguments> validOperations() {
@@ -72,9 +66,9 @@ class AccountEventTypeContractTests extends ApiContractTestBase {
                 Arguments.of("PUT", "/api/admin/accounts/1/password",
                         "{\"expectedVersion\":0,\"password\":\"" + "x".repeat(128) + "\"}", HttpStatus.NO_CONTENT),
                 Arguments.of("GET", "/api/event-types", null, HttpStatus.OK),
-                Arguments.of("POST", "/api/event-types", CREATE_EVENT_TYPE, HttpStatus.NOT_IMPLEMENTED),
-                Arguments.of("PUT", "/api/event-types/1", UPDATE_EVENT_TYPE, HttpStatus.NOT_IMPLEMENTED),
-                Arguments.of("DELETE", "/api/event-types/1?expectedVersion=0", null, HttpStatus.NOT_IMPLEMENTED));
+                Arguments.of("POST", "/api/event-types", CREATE_EVENT_TYPE, HttpStatus.CREATED),
+                Arguments.of("PUT", "/api/event-types/1", UPDATE_EVENT_TYPE, HttpStatus.OK),
+                Arguments.of("DELETE", "/api/event-types/1?expectedVersion=0", null, HttpStatus.NO_CONTENT));
     }
 
     @Test
@@ -236,7 +230,7 @@ class AccountEventTypeContractTests extends ApiContractTestBase {
                 .replace("\"equipmentIds\":[]", "\"equipmentIds\":[1]")
                 .replace("\"dependencies\":[]", "\"dependencies\":[{\"predecessorTypeId\":1,\"minGapDays\":0}]");
         mvc.perform(post("/api/event-types").contentType(MediaType.APPLICATION_JSON).content(body))
-                .andExpect(status().isNotImplemented());
+                .andExpect(status().isCreated());
     }
 
     @Test
@@ -267,7 +261,11 @@ class AccountEventTypeContractTests extends ApiContractTestBase {
                 .andExpect(jsonPath("$.paths['/api/admin/accounts/{id}/role-impact'].get.responses['200']").exists())
                 .andExpect(jsonPath("$.paths['/api/admin/accounts/{id}/role-impact'].get.responses['501']").doesNotExist())
                 .andExpect(jsonPath("$.paths['/api/event-types'].post.responses['201']").exists())
+                .andExpect(jsonPath("$.paths['/api/event-types'].post.responses['501']").doesNotExist())
+                .andExpect(jsonPath("$.paths['/api/event-types/{id}'].put.responses['200']").exists())
+                .andExpect(jsonPath("$.paths['/api/event-types/{id}'].put.responses['501']").doesNotExist())
                 .andExpect(jsonPath("$.paths['/api/event-types/{id}'].delete.responses['204']").exists())
+                .andExpect(jsonPath("$.paths['/api/event-types/{id}'].delete.responses['501']").doesNotExist())
                 .andExpect(jsonPath("$.components.schemas.AccountResponse.properties.passwordHash").doesNotExist())
                 .andExpect(jsonPath("$.components.schemas.AccountResponse.properties.password").doesNotExist())
                 .andExpect(jsonPath("$.components.schemas.CreateAccountRequest.properties.passwordHash").doesNotExist())
