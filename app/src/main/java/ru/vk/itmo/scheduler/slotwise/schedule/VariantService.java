@@ -32,6 +32,7 @@ import ru.vk.itmo.scheduler.slotwise.schedule.api.dto.ScheduleCommissionMemberRe
 import ru.vk.itmo.scheduler.slotwise.schedule.api.dto.ScheduleMetrics;
 import ru.vk.itmo.scheduler.slotwise.schedule.api.dto.ScheduleParticipantResponse;
 import ru.vk.itmo.scheduler.slotwise.schedule.api.dto.ScheduleRoomResponse;
+import ru.vk.itmo.scheduler.slotwise.schedule.api.dto.VariantDiffResponse;
 import ru.vk.itmo.scheduler.slotwise.schedule.api.dto.VariantResponse;
 import ru.vk.itmo.scheduler.slotwise.schedule.api.dto.VariantSummaryResponse;
 import ru.vk.itmo.scheduler.slotwise.solving.ProblemLoader;
@@ -140,6 +141,160 @@ public class VariantService {
         var checked = checkAssignments(problem, assignments, null, "INVALID_SAVED_PLACEMENT");
         var metrics = editMetrics(header, problem, checked).withUnassignedEvents(unassignedCount(assignments));
         return response(header, assignments, metrics, checked.issues());
+    }
+
+    /**
+     * Compares a variant against its base variant (or an explicit {@code baseVariantId} of the same session)
+     * and lists moved, newly assigned, and unassigned events together with affected participants (M9, UX-20).
+     */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public VariantDiffResponse diff(long variantId, Long baseVariantId, long user, boolean includeUnchanged) {
+        var target = ownHeader(variantId, user);
+        Long resolvedBaseId = baseVariantId != null ? baseVariantId : target.baseVariantId();
+        if (resolvedBaseId == null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "BASE_VARIANT_REQUIRED",
+                    "У варианта нет базового варианта; укажите параметр base");
+        }
+        var base = ownHeader(resolvedBaseId, user);
+        if (base.sessionId() != target.sessionId()) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "VARIANT_NOT_FOUND",
+                    "Базовый вариант не найден в этой сессии");
+        }
+
+        var baseAssignments = diffAssignments(base);
+        var targetAssignments = diffAssignments(target);
+        Map<Long, AssignmentResponse> baseByEvent = baseAssignments.stream()
+                .collect(Collectors.toMap(AssignmentResponse::eventId, Function.identity()));
+        Map<Long, AssignmentResponse> targetByEvent = targetAssignments.stream()
+                .collect(Collectors.toMap(AssignmentResponse::eventId, Function.identity()));
+
+        Set<Long> allEventIds = new TreeSet<>(baseByEvent.keySet());
+        allEventIds.addAll(targetByEvent.keySet());
+
+        var diffs = new ArrayList<VariantDiffResponse.EventDiff>();
+        Set<Long> allAffected = new TreeSet<>();
+        int unchanged = 0;
+        int moved = 0;
+        int newlyAssigned = 0;
+        int lostPlacement = 0;
+
+        for (long eventId : allEventIds) {
+            var before = baseByEvent.get(eventId);
+            var after = targetByEvent.get(eventId);
+            var meta = after != null ? after : before;
+            boolean beforeAssigned = before != null && before.status() == AssignmentStatus.ASSIGNED;
+            boolean afterAssigned = after != null && after.status() == AssignmentStatus.ASSIGNED;
+
+            VariantDiffResponse.ChangeKind kind;
+            List<VariantDiffResponse.ChangedField> changedFields = List.of();
+            if (!beforeAssigned && !afterAssigned) {
+                kind = VariantDiffResponse.ChangeKind.UNCHANGED;
+                unchanged++;
+            } else if (!beforeAssigned) {
+                kind = VariantDiffResponse.ChangeKind.ASSIGNED;
+                newlyAssigned++;
+            } else if (!afterAssigned) {
+                kind = VariantDiffResponse.ChangeKind.UNASSIGNED;
+                lostPlacement++;
+            } else {
+                changedFields = diffFields(before, after);
+                if (changedFields.isEmpty()) {
+                    kind = VariantDiffResponse.ChangeKind.UNCHANGED;
+                    unchanged++;
+                } else {
+                    kind = VariantDiffResponse.ChangeKind.MOVED;
+                    moved++;
+                }
+            }
+
+            List<Long> affected = kind == VariantDiffResponse.ChangeKind.UNCHANGED
+                    ? List.of()
+                    : affectedAccounts(meta, before, after);
+            allAffected.addAll(affected);
+
+            if (includeUnchanged || kind != VariantDiffResponse.ChangeKind.UNCHANGED) {
+                diffs.add(new VariantDiffResponse.EventDiff(
+                        eventId,
+                        meta.title(),
+                        meta.format(),
+                        kind,
+                        changedFields,
+                        affected,
+                        snapshot(before),
+                        snapshot(after)));
+            }
+        }
+
+        int baseUnassigned = unassignedCount(baseAssignments);
+        int targetUnassigned = unassignedCount(targetAssignments);
+        var summary = new VariantDiffResponse.DiffSummary(
+                allEventIds.size(),
+                unchanged,
+                moved,
+                newlyAssigned,
+                lostPlacement,
+                allAffected.size(),
+                targetUnassigned - baseUnassigned,
+                target.metrics().penalty() - base.metrics().penalty());
+        return new VariantDiffResponse(variantId, resolvedBaseId, target.sessionId(),
+                summary, List.copyOf(allAffected), List.copyOf(diffs));
+    }
+
+    private List<AssignmentResponse> diffAssignments(Header header) {
+        var rows = new ArrayList<>(readAssignments(header));
+        if (header.status() == ScheduleVariantStatus.DRAFT && header.stale()) {
+            rows.addAll(missingAssignments(header));
+        }
+        return rows;
+    }
+
+    private static List<VariantDiffResponse.ChangedField> diffFields(AssignmentResponse before, AssignmentResponse after) {
+        var fields = new ArrayList<VariantDiffResponse.ChangedField>(4);
+        if (!Objects.equals(before.startsAt(), after.startsAt()) || !Objects.equals(before.endsAt(), after.endsAt())) {
+            fields.add(VariantDiffResponse.ChangedField.TIME);
+        }
+        Long beforeRoom = before.room() == null ? null : before.room().id();
+        Long afterRoom = after.room() == null ? null : after.room().id();
+        if (!Objects.equals(beforeRoom, afterRoom)) {
+            fields.add(VariantDiffResponse.ChangedField.ROOM);
+        }
+        Set<Long> beforeMembers = before.commissionMembers().stream()
+                .map(ScheduleCommissionMemberResponse::accountId).collect(Collectors.toSet());
+        Set<Long> afterMembers = after.commissionMembers().stream()
+                .map(ScheduleCommissionMemberResponse::accountId).collect(Collectors.toSet());
+        if (!beforeMembers.equals(afterMembers)) {
+            fields.add(VariantDiffResponse.ChangedField.COMMISSION);
+        }
+        Long beforeChair = before.commissionMembers().stream().filter(ScheduleCommissionMemberResponse::chair)
+                .map(ScheduleCommissionMemberResponse::accountId).findFirst().orElse(null);
+        Long afterChair = after.commissionMembers().stream().filter(ScheduleCommissionMemberResponse::chair)
+                .map(ScheduleCommissionMemberResponse::accountId).findFirst().orElse(null);
+        if (!Objects.equals(beforeChair, afterChair)) {
+            fields.add(VariantDiffResponse.ChangedField.CHAIR);
+        }
+        return List.copyOf(fields);
+    }
+
+    private static List<Long> affectedAccounts(AssignmentResponse meta, AssignmentResponse before, AssignmentResponse after) {
+        Set<Long> people = new TreeSet<>();
+        meta.participants().forEach(p -> people.add(p.accountId()));
+        if (before != null) {
+            before.participants().forEach(p -> people.add(p.accountId()));
+            before.commissionMembers().forEach(m -> people.add(m.accountId()));
+        }
+        if (after != null) {
+            after.participants().forEach(p -> people.add(p.accountId()));
+            after.commissionMembers().forEach(m -> people.add(m.accountId()));
+        }
+        return List.copyOf(people);
+    }
+
+    private static VariantDiffResponse.AssignmentSnapshot snapshot(AssignmentResponse row) {
+        if (row == null) {
+            return null;
+        }
+        return new VariantDiffResponse.AssignmentSnapshot(
+                row.status(), row.startsAt(), row.endsAt(), row.room(), row.commissionMembers());
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)

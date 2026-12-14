@@ -233,20 +233,46 @@ class CpsatSolverTests {
     }
 
     @Test
-    void leavesBaselineMovePenaltyForTheLaterReplanningBlock() {
-        Problem problem = problem(new SlotRange(0, 4))
+    void optimizesBaselineMovePenaltyS5AndProvesOptimum() {
+        // Slot 0 has 10 min of LOW undesirable time (penalty 10), slot 2 has 0 undesirable time.
+        // With movedEvents = 30, staying at baseline slot 0 (penalty 10) beats moving to slot 2 (penalty 30).
+        Problem stayProblem = problem(new SlotRange(0, 4))
+                .person(new Person(1, Person.Role.STUDENT, List.of(
+                        new Person.Busy(new SlotRange(0, 2), Person.Busy.Kind.LOW))))
+                .event(event(1, Event.Scope.INDIVIDUAL, 2, List.of(1L)))
+                .baselineAssignment(new Assignment(1, 0, 1, List.of()))
+                .weights(new Weights(1, 1, 1, 15, 30))
+                .build();
+
+        SolveResult stay = new CpsatSolver().solve(stayProblem, PARAMS, ProgressListener.NONE);
+
+        assertThat(stay.status()).isEqualTo(SolveStatus.OPTIMAL);
+        assertThat(stay.assignments()).containsExactly(new Assignment(1, 0, 1, List.of()));
+        assertThat(stay.score()).contains(new Score(0, 10));
+        assertThat(stay.penaltyBound()).hasValue(10);
+
+        // With movedEvents = 5, moving to clean slot 2 (penalty 5) beats staying at slot 0 (penalty 10).
+        Problem moveProblem = stayProblem.toBuilder().weights(new Weights(1, 1, 1, 15, 5)).build();
+        SolveResult moved = new CpsatSolver().solve(moveProblem, PARAMS, ProgressListener.NONE);
+
+        assertThat(moved.status()).isEqualTo(SolveStatus.OPTIMAL);
+        assertThat(moved.assignments()).containsExactly(new Assignment(1, 2, 1, List.of()));
+        assertThat(moved.score()).contains(new Score(0, 5));
+        assertThat(moved.penaltyBound()).hasValue(5);
+
+        // Pinned assignment moved away from baseline must still count S5 in score and bound.
+        Problem pinnedMoved = problem(new SlotRange(0, 4))
                 .person(new Person(1, Person.Role.STUDENT, List.of()))
                 .event(event(1, Event.Scope.INDIVIDUAL, 2, List.of(1L)))
                 .pin(new Assignment(1, 2, 1, List.of()))
                 .baselineAssignment(new Assignment(1, 0, 1, List.of()))
                 .build();
+        SolveResult pinnedResult = new CpsatSolver().solve(pinnedMoved, PARAMS, ProgressListener.NONE);
 
-        SolveResult result = new CpsatSolver().solve(problem, PARAMS, ProgressListener.NONE);
-
-        assertThat(result.assignments()).containsExactlyElementsOf(problem.pinned());
-        assertThat(result.score()).contains(new Score(0, 0));
-        assertThat(result.penaltyBound()).hasValue(0);
-        assertThat(ScheduleValidator.validate(problem, result.assignments()).score())
+        assertThat(pinnedResult.status()).isEqualTo(SolveStatus.OPTIMAL);
+        assertThat(pinnedResult.score()).contains(new Score(0, Weights.DEFAULT.movedEvents()));
+        assertThat(pinnedResult.penaltyBound()).hasValue(Weights.DEFAULT.movedEvents());
+        assertThat(ScheduleValidator.validate(pinnedMoved, pinnedResult.assignments()).score())
                 .isEqualTo(new Score(0, Weights.DEFAULT.movedEvents()));
     }
 

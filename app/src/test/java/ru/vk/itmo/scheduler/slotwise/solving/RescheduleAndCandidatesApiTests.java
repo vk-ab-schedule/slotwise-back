@@ -199,6 +199,168 @@ class RescheduleAndCandidatesApiTests {
                 .andExpect(jsonPath("$.issues[0].eventIds[0]").value(event));
     }
 
+    @Test
+    void minChangesRescheduleShiftsBlockingEventWherePartialCannotAndReportsDiff() throws Exception {
+        // Two events share one room; session narrowed to two 30-minute slots on Monday (09:00-10:00) + Tuesday 09:00-09:30.
+        jdbc.update("""
+                update slotwise.planning_session
+                set starts_at = '2027-01-18T09:00Z', ends_at = '2027-01-19T09:30Z',
+                    working_day_start = '09:00:00', working_day_end = '10:00:00'
+                where id = ?
+                """, f.session);
+        long disruptedEvent = f.consultation(true);
+        long blockingTeacher = api.account("TEACHER");
+        jdbc.update("insert into slotwise.session_participant(planning_session_id, account_id) values (?, ?)",
+                f.session, blockingTeacher);
+        long blockingEvent = f.event("Консультация с научным руководителем", 30, true);
+        f.participant(blockingEvent, f.otherStudent, "STUDENT");
+        f.participant(blockingEvent, blockingTeacher, "SUPERVISOR");
+
+        long baseVariant = f.draft(mvc, api, organizer, 1);
+        // Base variant: disruptedEvent at Mon 09:00-09:30, blockingEvent at Mon 09:30-10:00 (both unlocked).
+        jdbc.update("""
+                update slotwise.assignment set starts_at = '2027-01-18T09:00Z', ends_at = '2027-01-18T09:30Z',
+                    room_id = ?, locked = false where schedule_variant_id = ? and event_id = ?
+                """, f.room, baseVariant, disruptedEvent);
+        jdbc.update("""
+                update slotwise.assignment set starts_at = '2027-01-18T09:30Z', ends_at = '2027-01-18T10:00Z',
+                    room_id = ?, locked = false where schedule_variant_id = ? and event_id = ?
+                """, f.room, baseVariant, blockingEvent);
+
+        // Root variant without baseVariantId rejects diff without explicit ?base=.
+        mvc.perform(get("/api/variants/{id}/diff", baseVariant).cookie(organizer))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("BASE_VARIANT_REQUIRED"));
+
+        // Make f.teacher busy Mon 09:00-09:30 AND all of Tuesday, so disruptedEvent can ONLY go to Mon 09:30-10:00
+        // (currently occupied by blockingEvent, which is free on Tuesday 09:00-09:30!).
+        f.submitted(f.teacher);
+        jdbc.update("""
+                insert into slotwise.busy_interval(planning_session_id, account_id, starts_at, ends_at, importance)
+                values (?, ?, '2027-01-18T09:00Z', '2027-01-18T09:30Z', 'CRITICAL'),
+                       (?, ?, '2027-01-19T09:00Z', '2027-01-19T09:30Z', 'CRITICAL')
+                """, f.session, f.teacher, f.session, f.teacher);
+        jdbc.update("update slotwise.planning_session set input_version = 1 where id = ?", f.session);
+
+        // PARTIAL keeps blockingEvent pinned at Mon 09:30-10:00 -> disruptedEvent cannot be placed (U=1).
+        String partialJobJson = mvc.perform(post("/api/variants/{id}/reschedule", baseVariant).cookie(organizer).with(api.xsrf())
+                        .contentType(MediaType.APPLICATION_JSON).content("""
+                                {"expectedInputVersion":1,"mode":"PARTIAL","algorithm":"CP_SAT",
+                                 "timeLimitSeconds":5,"seed":7,"eventIds":[]}
+                                """))
+                .andExpect(status().isAccepted())
+                .andReturn().getResponse().getContentAsString();
+        long partialVariant = awaitVariant(JsonPath.<Number>read(partialJobJson, "$.id").longValue());
+        assertThat(assignmentRow(partialVariant, disruptedEvent)).containsEntry("status", "UNASSIGNED");
+
+        // MIN_CHANGES unpins non-locked blockingEvent, moves it to Tue 09:00, and places disruptedEvent at Mon 09:30 (U=0).
+        String minChangesJobJson = mvc.perform(post("/api/variants/{id}/reschedule", baseVariant).cookie(organizer).with(api.xsrf())
+                        .contentType(MediaType.APPLICATION_JSON).content("""
+                                {"expectedInputVersion":1,"mode":"MIN_CHANGES","algorithm":"CP_SAT",
+                                 "timeLimitSeconds":5,"seed":7,"eventIds":[],"freezeUnaffectedDays":false}
+                                """))
+                .andExpect(status().isAccepted())
+                .andReturn().getResponse().getContentAsString();
+        long minChangesVariant = awaitVariant(JsonPath.<Number>read(minChangesJobJson, "$.id").longValue());
+        assertThat(assignmentRow(minChangesVariant, disruptedEvent)).containsEntry("status", "ASSIGNED");
+        assertThat(((Timestamp) assignmentRow(minChangesVariant, disruptedEvent).get("starts_at")).toInstant())
+                .isEqualTo(Instant.parse("2027-01-18T09:30:00Z"));
+        assertThat(assignmentRow(minChangesVariant, blockingEvent)).containsEntry("status", "ASSIGNED");
+        assertThat(((Timestamp) assignmentRow(minChangesVariant, blockingEvent).get("starts_at")).toInstant())
+                .isIn(Instant.parse("2027-01-18T09:00:00Z"), Instant.parse("2027-01-19T09:00:00Z"));
+
+        // Diff against default baseVariantId reports both events MOVED with TIME changed and all 4 affected people.
+        mvc.perform(get("/api/variants/{id}/diff", minChangesVariant).cookie(organizer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.variantId").value(minChangesVariant))
+                .andExpect(jsonPath("$.baseVariantId").value(baseVariant))
+                .andExpect(jsonPath("$.summary.totalEvents").value(2))
+                .andExpect(jsonPath("$.summary.movedEvents").value(2))
+                .andExpect(jsonPath("$.summary.unchangedEvents").value(0))
+                .andExpect(jsonPath("$.summary.affectedPeopleCount").value(4))
+                .andExpect(jsonPath("$.events.length()").value(2))
+                .andExpect(jsonPath("$.events[0].kind").value("MOVED"))
+                .andExpect(jsonPath("$.events[0].changedFields", contains("TIME")))
+                .andExpect(jsonPath("$.events[0].before.startsAt").value("2027-01-18T09:00:00Z"))
+                .andExpect(jsonPath("$.events[0].after.startsAt").value("2027-01-18T09:30:00Z"));
+
+        // Diff between minChangesVariant and partialVariant shows disruptedEvent newly ASSIGNED and blockingEvent MOVED.
+        mvc.perform(get("/api/variants/{id}/diff", minChangesVariant).param("base", Long.toString(partialVariant))
+                        .cookie(organizer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.summary.newlyAssignedEvents").value(1))
+                .andExpect(jsonPath("$.summary.movedEvents").value(1))
+                .andExpect(jsonPath("$.summary.unassignedDelta").value(-1));
+
+        // Diff with self returns 0 changed events by default, and 2 UNCHANGED with includeUnchanged=true.
+        mvc.perform(get("/api/variants/{id}/diff", minChangesVariant).param("base", Long.toString(minChangesVariant))
+                        .cookie(organizer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.events").isEmpty())
+                .andExpect(jsonPath("$.summary.unchangedEvents").value(2));
+        mvc.perform(get("/api/variants/{id}/diff", minChangesVariant).param("base", Long.toString(minChangesVariant))
+                        .param("includeUnchanged", "true").cookie(organizer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.events.length()").value(2))
+                .andExpect(jsonPath("$.events[0].kind").value("UNCHANGED"));
+
+        // Foreign organizer receives 404.
+        Cookie stranger = api.login(api.account("ORGANIZER"));
+        mvc.perform(get("/api/variants/{id}/diff", minChangesVariant).cookie(stranger))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("VARIANT_NOT_FOUND"));
+    }
+
+    @Test
+    void minChangesWithFreezeUnaffectedDaysKeepsUnaffectedDayUnchanged() throws Exception {
+        long day0Event = f.consultation(true);
+        long day1Teacher = api.account("TEACHER");
+        jdbc.update("insert into slotwise.session_participant(planning_session_id, account_id) values (?, ?)",
+                f.session, day1Teacher);
+        long day1Event = f.event("Консультация с научным руководителем", 30, true);
+        f.participant(day1Event, f.otherStudent, "STUDENT");
+        f.participant(day1Event, day1Teacher, "SUPERVISOR");
+
+        long baseVariant = f.draft(mvc, api, organizer, 1);
+        jdbc.update("""
+                update slotwise.assignment set starts_at = '2027-01-18T09:00Z', ends_at = '2027-01-18T09:30Z',
+                    room_id = ?, locked = false where schedule_variant_id = ? and event_id = ?
+                """, f.room, baseVariant, day0Event);
+        jdbc.update("""
+                update slotwise.assignment set starts_at = '2027-01-19T11:00Z', ends_at = '2027-01-19T11:30Z',
+                    room_id = ?, locked = false where schedule_variant_id = ? and event_id = ?
+                """, f.room, baseVariant, day1Event);
+
+        // Disrupt day0Event only; add low-importance busy time on day1Event's slot so an unfrozen solver might move it,
+        // while freezeUnaffectedDays=true pins Tuesday (day 1) and keeps day1Event untouched (and unlocked in the draft).
+        f.submitted(f.teacher);
+        f.submitted(day1Teacher);
+        jdbc.update("""
+                insert into slotwise.busy_interval(planning_session_id, account_id, starts_at, ends_at, importance)
+                values (?, ?, '2027-01-18T09:00Z', '2027-01-18T10:00Z', 'CRITICAL'),
+                       (?, ?, '2027-01-19T11:00Z', '2027-01-19T11:30Z', 'MEDIUM')
+                """, f.session, f.teacher, f.session, day1Teacher);
+        jdbc.update("update slotwise.planning_session set input_version = 1 where id = ?", f.session);
+
+        String jobJson = mvc.perform(post("/api/variants/{id}/reschedule", baseVariant).cookie(organizer).with(api.xsrf())
+                        .contentType(MediaType.APPLICATION_JSON).content("""
+                                {"expectedInputVersion":1,"mode":"MIN_CHANGES","algorithm":"CP_SAT",
+                                 "timeLimitSeconds":5,"seed":7,"eventIds":[],"freezeUnaffectedDays":true}
+                                """))
+                .andExpect(status().isAccepted())
+                .andReturn().getResponse().getContentAsString();
+        long newVariant = awaitVariant(JsonPath.<Number>read(jobJson, "$.id").longValue());
+
+        Map<String, Object> day1Row = assignmentRow(newVariant, day1Event);
+        assertThat(((Timestamp) day1Row.get("starts_at")).toInstant()).isEqualTo(Instant.parse("2027-01-19T11:00:00Z"));
+        assertThat(day1Row).containsEntry("locked", false);
+        mvc.perform(get("/api/variants/{id}/diff", newVariant).cookie(organizer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.summary.movedEvents").value(1))
+                .andExpect(jsonPath("$.summary.unchangedEvents").value(1))
+                .andExpect(jsonPath("$.events[0].eventId").value(day0Event));
+    }
+
     private Map<String, Object> assignmentRow(long variantId, long eventId) {
         return jdbc.queryForMap("""
                 select status, starts_at, room_id, locked from slotwise.assignment

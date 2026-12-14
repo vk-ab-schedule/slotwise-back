@@ -120,13 +120,16 @@ public class SolvingController {
 
     @PostMapping(ApiPaths.VARIANTS + "/{id}/reschedule")
     @ResponseStatus(HttpStatus.ACCEPTED)
-    @Operation(operationId = "rescheduleVariant", summary = "Queue a partial rescheduling calculation",
+    @Operation(operationId = "rescheduleVariant", summary = "Queue a rescheduling calculation",
             description = "ORGANIZER owner only; inaccessible variants return 404. In PARTIAL mode all unaffected "
                     + "assignments stay pinned (H9) while affected, unassigned and explicitly requested events are "
-                    + "re-placed; only originally locked events stay locked in the resulting draft. Checks "
-                    + "expectedInputVersion (409 STALE_INPUT_VERSION), algorithm availability (409 SOLVER_UNAVAILABLE), "
-                    + "and locked conflicts (409 PINNED_CONFLICT with issues). Returns an active or matching completed "
-                    + "job, or queues a new one. Poll getSolverJob for progress; the base variant is not modified.")
+                    + "re-placed. In MIN_CHANGES mode only explicitly locked events (and, when freezeUnaffectedDays "
+                    + "is true, baseline assignments on unaffected days) stay pinned while the solver minimizes "
+                    + "changes against the base variant via S5. In both modes only originally locked events stay "
+                    + "locked in the resulting draft. Checks expectedInputVersion (409 STALE_INPUT_VERSION), "
+                    + "algorithm availability (409 SOLVER_UNAVAILABLE), and locked conflicts (409 PINNED_CONFLICT "
+                    + "with issues). Returns an active or matching completed job, or queues a new one. Poll "
+                    + "getSolverJob for progress; the base variant is not modified.")
     public SolverJobResponse rescheduleVariant(@PathVariable("id") @Min(1) long id,
                                                @Valid @RequestBody RescheduleRequest request,
                                                @AuthenticationPrincipal AccountPrincipal organizer) {

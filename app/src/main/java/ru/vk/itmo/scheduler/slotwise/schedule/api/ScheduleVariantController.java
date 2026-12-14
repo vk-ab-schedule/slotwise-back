@@ -24,6 +24,7 @@ import ru.vk.itmo.scheduler.slotwise.schedule.api.dto.AssignmentCandidate;
 import ru.vk.itmo.scheduler.slotwise.schedule.api.dto.AssignmentUpdateRequest;
 import ru.vk.itmo.scheduler.slotwise.schedule.api.dto.AssignmentUpdateResponse;
 import ru.vk.itmo.scheduler.slotwise.schedule.api.dto.PublishVariantRequest;
+import ru.vk.itmo.scheduler.slotwise.schedule.api.dto.VariantDiffResponse;
 import ru.vk.itmo.scheduler.slotwise.schedule.api.dto.VariantResponse;
 import ru.vk.itmo.scheduler.slotwise.schedule.api.dto.VariantSummaryResponse;
 
@@ -63,6 +64,20 @@ public class ScheduleVariantController {
     public VariantResponse getVariant(@PathVariable("id") @Min(1) long id,
                                       @AuthenticationPrincipal AccountPrincipal organizer) {
         return variants.get(id, organizer.getAccountId());
+    }
+
+    @GetMapping(ApiPaths.VARIANTS + "/{id}/diff")
+    @Operation(operationId = "getVariantDiff", summary = "Compare a variant against a base variant",
+            description = "ORGANIZER owner only; inaccessible variants or a base variant from another session "
+                    + "return 404. When base is omitted, uses the variant's own baseVariantId (400 "
+                    + "BASE_VARIANT_REQUIRED if the variant has none). Reports summary counts, metric deltas, "
+                    + "affected account IDs and changed events (MOVED with changedFields TIME/ROOM/COMMISSION/CHAIR, "
+                    + "ASSIGNED, UNASSIGNED). Set includeUnchanged=true to also include unchanged events.")
+    public VariantDiffResponse getVariantDiff(@PathVariable("id") @Min(1) long id,
+                                              @RequestParam(name = "base", required = false) @Min(1) Long baseVariantId,
+                                              @RequestParam(name = "includeUnchanged", defaultValue = "false") boolean includeUnchanged,
+                                              @AuthenticationPrincipal AccountPrincipal organizer) {
+        return variants.diff(id, baseVariantId, organizer.getAccountId(), includeUnchanged);
     }
 
     @GetMapping(ApiPaths.VARIANTS + "/{id}/assignments/{eventId}/candidates")

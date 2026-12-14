@@ -35,6 +35,7 @@ final class PlacementSearch {
     private final Map<Long, BitSet> roomBusy = new HashMap<>();
     private final Map<Long, List<Dependency>> dependencies = new HashMap<>();
     private final Map<Long, Placed> placed = new HashMap<>();
+    private final Map<Long, Assignment> baseline = new HashMap<>();
     private final List<Assignment> result = new ArrayList<>();
     private final int[] workloads;
 
@@ -44,6 +45,7 @@ final class PlacementSearch {
         random = new SplittableRandom(seed);
         this.stopped = stopped;
         workloads = new int[problem.commissionPool().size()];
+        problem.baseline().forEach(assignment -> baseline.put(assignment.eventId(), assignment));
     }
 
     List<Assignment> run() {
@@ -201,6 +203,8 @@ final class PlacementSearch {
 
     private Assignment best(EventOptions item) {
         Event event = item.event();
+        Assignment base = baseline.get(event.id());
+        long movePenalty = base == null ? 0 : problem.weights().movedEvents();
         long bestCost = FORBIDDEN;
         Assignment best = null;
         int ties = 0;
@@ -218,17 +222,40 @@ final class PlacementSearch {
                 if (!free(roomBusy.get(room.id()), start, end)) {
                     continue;
                 }
-                long cost = participantCost(item, start, end, day, room);
-                if (cost == FORBIDDEN || !panel.choose(start, end, day, room)) {
+                long baseParticipant = participantCost(item, start, end, day, room);
+                if (baseParticipant == FORBIDDEN) {
                     continue;
                 }
-                cost += panel.cost;
+                if (base != null && movePenalty > 0 && start == base.start() && room.id() == base.roomId()) {
+                    long basePanelCost = panel.costOf(base, start, end, day, room);
+                    if (basePanelCost != FORBIDDEN) {
+                        long unchangedCost = baseParticipant + basePanelCost;
+                        if (unchangedCost < bestCost) {
+                            bestCost = unchangedCost;
+                            ties = 0;
+                        }
+                        if (unchangedCost == bestCost && random.nextInt(++ties) == 0) {
+                            best = base;
+                        }
+                    }
+                }
+                if (!panel.choose(start, end, day, room)) {
+                    continue;
+                }
+                List<Long> members = panel.members();
+                OptionalLong chair = panel.chair();
+                boolean unchanged = base != null && start == base.start() && room.id() == base.roomId()
+                        && members.equals(base.commission()) && chair.equals(base.chair());
+                if (unchanged && movePenalty > 0) {
+                    continue;
+                }
+                long cost = baseParticipant + panel.cost + (unchanged ? 0 : movePenalty);
                 if (cost < bestCost) {
                     bestCost = cost;
                     ties = 0;
                 }
                 if (cost == bestCost && random.nextInt(++ties) == 0) {
-                    best = new Assignment(event.id(), start, room.id(), panel.members(), panel.chair());
+                    best = new Assignment(event.id(), start, room.id(), members, chair);
                 }
             }
         }
@@ -560,6 +587,53 @@ final class PlacementSearch {
 
         OptionalLong chair() {
             return chair;
+        }
+
+        long costOf(Assignment base, int start, int end, int day, Room room) {
+            var event = options.event();
+            int seats = event.commission().size();
+            if (base.commission().size() != seats) {
+                return FORBIDDEN;
+            }
+            if (seats == 0) {
+                return base.chair().isEmpty() ? 0 : FORBIDDEN;
+            }
+            if (event.commission().chairRequired() && base.chair().isEmpty()) {
+                return FORBIDDEN;
+            }
+            var candidateByPerson = new HashMap<Long, Eligible>();
+            for (var candidate : options.candidates()) {
+                candidateByPerson.put(candidate.member().personId(), candidate);
+            }
+            if (base.chair().isPresent()) {
+                var chairCandidate = candidateByPerson.get(base.chair().getAsLong());
+                if (chairCandidate == null || !chairCandidate.member().canChair()
+                        || !base.commission().contains(base.chair().getAsLong())) {
+                    return FORBIDDEN;
+                }
+            }
+            long personal = 0;
+            int[] updated = workloads.clone();
+            for (long memberId : base.commission()) {
+                var candidate = candidateByPerson.get(memberId);
+                if (candidate == null) {
+                    return FORBIDDEN;
+                }
+                long memberCost = PlacementSearch.this.cost(candidate.calendar(), event, start, end, day, room);
+                if (memberCost == FORBIDDEN) {
+                    return FORBIDDEN;
+                }
+                personal += memberCost;
+                updated[candidate.poolIndex()] += event.duration();
+            }
+            int min = Integer.MAX_VALUE;
+            int max = Integer.MIN_VALUE;
+            for (int load : updated) {
+                min = Math.min(min, load);
+                max = Math.max(max, load);
+            }
+            long spreadWeight = (long) grid.slotMinutes() * problem.weights().commissionLoadSpread();
+            return personal + (max - min - startingSpread) * spreadWeight;
         }
     }
 }

@@ -69,6 +69,7 @@ public final class CpsatSolver implements SchedulingSolver {
             return;
         }
         run.checkpoint();
+        considerBaseline(run);
         greedy.ifPresent(baseline -> warmStart(run, baseline));
         run.checkpoint();
         CpsatModel schedule = new CpsatModel(run.problem, run::checkpoint);
@@ -76,6 +77,8 @@ public final class CpsatSolver implements SchedulingSolver {
         if (run.best != null) {
             schedule.model.addGreaterOrEqual(schedule.assignedCount, run.best.assignments().size());
             schedule.hint(run.best.assignments());
+        } else if (!run.problem.baseline().isEmpty()) {
+            schedule.hint(run.problem.baseline());
         }
         schedule.model.maximize(schedule.assignedCount);
         double searchBudget = run.budgetNanos / NANOS_PER_SECOND * DETERMINISTIC_UNITS_PER_SECOND;
@@ -123,6 +126,16 @@ public final class CpsatSolver implements SchedulingSolver {
         }
         if (run.bound.isPresent()) {
             run.publish();
+        }
+    }
+
+    private void considerBaseline(Run run) {
+        if (run.problem.baseline().isEmpty()) {
+            return;
+        }
+        Validation validation = ScheduleValidator.validate(run.problem, run.problem.baseline());
+        if (validation.feasible()) {
+            run.consider(new Incumbent(run.problem.baseline(), validation.score()));
         }
     }
 
@@ -253,14 +266,14 @@ public final class CpsatSolver implements SchedulingSolver {
         private boolean optimal;
 
         private Run(Problem problem, SolveParams params, ProgressListener progress) {
-            // M5 optimizes S1-S4. A baseline affects the validator's S5 score, so omit it for this run.
-            this.problem = problem.baseline().isEmpty() ? problem : problem.toBuilder().clearBaseline().build();
+            this.problem = Objects.requireNonNull(problem);
             this.params = Objects.requireNonNull(params);
             this.progress = Objects.requireNonNull(progress);
             budgetNanos = params.timeLimit().compareTo(Duration.ofNanos(Long.MAX_VALUE)) >= 0
                     ? Long.MAX_VALUE : params.timeLimit().toNanos();
             if (problem.pinned().isEmpty()) {
-                best = new Incumbent(List.of(), new Score(problem.events().size(), 0));
+                long emptyPenalty = (long) problem.baseline().size() * problem.weights().movedEvents();
+                best = new Incumbent(List.of(), new Score(problem.events().size(), emptyPenalty));
             }
         }
 

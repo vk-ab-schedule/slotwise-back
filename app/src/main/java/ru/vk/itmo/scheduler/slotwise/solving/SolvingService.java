@@ -19,6 +19,7 @@ import ru.vk.itmo.scheduler.slotwise.domain.Problem;
 import ru.vk.itmo.scheduler.slotwise.domain.TimeGrid;
 import ru.vk.itmo.scheduler.slotwise.domain.precheck.PrecheckIssue;
 import ru.vk.itmo.scheduler.slotwise.domain.precheck.Prechecks;
+import ru.vk.itmo.scheduler.slotwise.domain.reschedule.MinChangesRescheduler;
 import ru.vk.itmo.scheduler.slotwise.domain.reschedule.PartialRescheduler;
 import ru.vk.itmo.scheduler.slotwise.domain.solver.SolveParams;
 import ru.vk.itmo.scheduler.slotwise.domain.validation.Violation;
@@ -127,7 +128,7 @@ public class SolvingService {
                 .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "VARIANT_NOT_FOUND",
                         "Базовый вариант не найден в этой сессии"));
         var parameters = new JobParameters(request.timeLimitSeconds(), request.seed(), baseVariantId,
-                baseVariantVersion, null, null);
+                baseVariantVersion, null, null, null);
         String parametersJson = json.writeValueAsString(parameters);
         var snapshot = snapshots.findByPlanningSessionIdAndInputVersion(sessionId, session.getInputVersion());
         var existing = snapshot.flatMap(value ->
@@ -159,14 +160,16 @@ public class SolvingService {
         var plan = PartialRescheduler.prepare(input, base.valid(), base.lockedEventIds(), requested);
         var issues = new ArrayList<>(base.invalidPlacementIssues());
         plan.violations().forEach(v -> issues.add(violationIssue(v.reason().name(), v)));
-        var lockedConflicts = collectLockedConflicts(base, plan);
+        var lockedConflicts = collectLockedConflicts(base, plan.lockedConflicts());
         return new RescheduleAffectedResponse(variantId, sessionId, session.getInputVersion(),
                 plan.affectedEventIds(), plan.pinnedEventIds(), List.copyOf(issues), lockedConflicts);
     }
 
     /**
-     * Queues a partial rescheduling calculation against an existing variant (M7, UX-20): unaffected events are
-     * pinned in the solver input while only originally locked events remain locked in the resulting draft.
+     * Queues a rescheduling calculation against an existing variant (M7/M9, UX-20): in PARTIAL mode unaffected
+     * events are pinned; in MIN_CHANGES mode only explicitly locked events (and optionally unaffected days) are
+     * pinned while S5 penalizes every change relative to the base variant. Only originally locked events remain
+     * locked in the resulting draft.
      */
     @Transactional
     public long reschedule(long variantId, long user, RescheduleRequest request) {
@@ -184,8 +187,19 @@ public class SolvingService {
         var input = loader.load(session);
         Set<Long> requested = validateRequestedEvents(input, request.eventIds());
         var base = loader.loadBaseAssignments(input, variantId);
-        var plan = PartialRescheduler.prepare(input, base.valid(), base.lockedEventIds(), requested);
-        var lockedConflicts = collectLockedConflicts(base, plan);
+        boolean freezeDays = request.mode() == RescheduleMode.MIN_CHANGES && Boolean.TRUE.equals(request.freezeUnaffectedDays());
+        Problem rescheduleProblem;
+        List<Violation> planLockedConflicts;
+        if (request.mode() == RescheduleMode.MIN_CHANGES) {
+            var plan = MinChangesRescheduler.prepare(input, base.valid(), base.lockedEventIds(), requested, freezeDays);
+            rescheduleProblem = plan.problem();
+            planLockedConflicts = plan.lockedConflicts();
+        } else {
+            var plan = PartialRescheduler.prepare(input, base.valid(), base.lockedEventIds(), requested);
+            rescheduleProblem = plan.problem();
+            planLockedConflicts = plan.lockedConflicts();
+        }
+        var lockedConflicts = collectLockedConflicts(base, planLockedConflicts);
         if (!lockedConflicts.isEmpty()) {
             throw new ApiException(HttpStatus.CONFLICT, "PINNED_CONFLICT",
                     "Фиксация мешает перестроению: снимите фиксацию с конфликтных событий и повторите запрос",
@@ -193,7 +207,7 @@ public class SolvingService {
         }
         List<Long> sortedRequested = requested.isEmpty() ? null : requested.stream().sorted().toList();
         var parameters = new JobParameters(request.timeLimitSeconds(), request.seed(), variantId,
-                baseVariantVersion, request.mode(), sortedRequested);
+                baseVariantVersion, request.mode(), sortedRequested, freezeDays ? Boolean.TRUE : null);
         String parametersJson = json.writeValueAsString(parameters);
         var snapshot = snapshots.findByPlanningSessionIdAndInputVersion(sessionId, session.getInputVersion());
         var completed = snapshot.flatMap(value ->
@@ -201,7 +215,7 @@ public class SolvingService {
         if (completed.isPresent()) {
             return completed.get().getId();
         }
-        return queueJob(session, user, snapshot.orElse(null), input, plan.problem(), base.lockedEventIds(),
+        return queueJob(session, user, snapshot.orElse(null), input, rescheduleProblem, base.lockedEventIds(),
                 variantId, request.algorithm(), parametersJson,
                 new SolveParams(Duration.ofSeconds(request.timeLimitSeconds()), request.seed()));
     }
@@ -249,9 +263,10 @@ public class SolvingService {
         return Set.copyOf(requestedEventIds);
     }
 
-    private static List<ApiIssue> collectLockedConflicts(ProblemLoader.BaseAssignments base, PartialRescheduler.Plan plan) {
+    private static List<ApiIssue> collectLockedConflicts(ProblemLoader.BaseAssignments base,
+                                                         List<Violation> planLockedConflicts) {
         var conflicts = new ArrayList<>(base.invalidLockIssues());
-        plan.lockedConflicts().forEach(v -> conflicts.add(violationIssue("PINNED_CONFLICT", v)));
+        planLockedConflicts.forEach(v -> conflicts.add(violationIssue("PINNED_CONFLICT", v)));
         return List.copyOf(conflicts);
     }
 
@@ -345,7 +360,7 @@ public class SolvingService {
      */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     record JobParameters(int timeLimitSeconds, long seed, Long baseVariantId, Long baseVariantVersion,
-                         RescheduleMode rescheduleMode, List<Long> rescheduleEventIds) {
+                         RescheduleMode rescheduleMode, List<Long> rescheduleEventIds, Boolean freezeUnaffectedDays) {
     }
 
     @JsonIgnoreProperties({"peopleById", "roomsById", "eventsById", "pinnedByEvent"})

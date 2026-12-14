@@ -6,12 +6,21 @@ import org.junit.jupiter.params.provider.EnumSource;
 import ru.vk.itmo.scheduler.slotwise.datagen.DatasetGenerator;
 import ru.vk.itmo.scheduler.slotwise.datagen.DatasetProfile;
 import ru.vk.itmo.scheduler.slotwise.domain.Assignment;
+import ru.vk.itmo.scheduler.slotwise.domain.Event;
+import ru.vk.itmo.scheduler.slotwise.domain.Person;
+import ru.vk.itmo.scheduler.slotwise.domain.Problem;
+import ru.vk.itmo.scheduler.slotwise.domain.Room;
+import ru.vk.itmo.scheduler.slotwise.domain.SlotRange;
+import ru.vk.itmo.scheduler.slotwise.domain.TimeGrid;
+import ru.vk.itmo.scheduler.slotwise.domain.Weights;
 import ru.vk.itmo.scheduler.slotwise.domain.solver.ProgressListener;
 import ru.vk.itmo.scheduler.slotwise.domain.solver.SolveParams;
 import ru.vk.itmo.scheduler.slotwise.domain.solver.SolveStatus;
 import ru.vk.itmo.scheduler.slotwise.domain.validation.ScheduleValidator;
 
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -63,5 +72,29 @@ class GreedySolverTests {
         var result = solver.solve(pinned, params, ProgressListener.NONE);
         assertThat(result.status()).isEqualTo(SolveStatus.NO_SOLUTION);
         assertThat(result.assignments()).isEmpty();
+    }
+
+    @Test
+    void prefersUnchangedBaselinePlacementWhenMovePenaltyExceedsSoftCost() {
+        var grid = new TimeGrid(Instant.EPOCH, ZoneOffset.UTC, 5, 4, List.of(new SlotRange(0, 4)));
+        var baseline = new Assignment(1, 0, 1, List.of());
+        var problem = Problem.builder()
+                .grid(grid)
+                .room(new Room(1, 10, List.of(), List.of()))
+                .person(new Person(1, Person.Role.STUDENT,
+                        List.of(new Person.Busy(new SlotRange(0, 2), Person.Busy.Kind.LOW))))
+                .event(new Event(1, 2, Event.Scope.INDIVIDUAL, Event.Format.ONSITE, List.of(1L),
+                        Event.CommissionRequirement.NONE, List.of(), List.of(), 0))
+                .baselineAssignment(baseline)
+                .weights(new Weights(1, 1, 1, 15, 30))
+                .build();
+
+        var stay = solver.solve(problem, params, ProgressListener.NONE);
+        assertThat(stay.assignments()).containsExactly(baseline);
+        assertThat(stay.score()).contains(ScheduleValidator.validate(problem, stay.assignments()).score());
+
+        var cheaperMove = problem.toBuilder().weights(new Weights(1, 1, 1, 15, 5)).build();
+        var moved = solver.solve(cheaperMove, params, ProgressListener.NONE);
+        assertThat(moved.assignments()).containsExactly(new Assignment(1, 2, 1, List.of()));
     }
 }
