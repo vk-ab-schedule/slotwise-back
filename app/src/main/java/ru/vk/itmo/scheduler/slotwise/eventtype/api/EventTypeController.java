@@ -20,7 +20,6 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import ru.vk.itmo.scheduler.slotwise.common.api.ApiPaths;
-import ru.vk.itmo.scheduler.slotwise.common.api.ContractStub;
 import ru.vk.itmo.scheduler.slotwise.common.api.PageResponse;
 import ru.vk.itmo.scheduler.slotwise.eventtype.EventTypeCatalog;
 import ru.vk.itmo.scheduler.slotwise.eventtype.api.dto.CreateEventTypeRequest;
@@ -51,9 +50,9 @@ public class EventTypeController {
     @PreAuthorize("hasRole('ADMIN')")
     @Operation(operationId = "createEventType", summary = "Create an event template",
             description = "ADMIN. Defines default participants, commission, equipment and predecessor types. "
-                    + "Dependencies must reference existing types and must not form cycles.")
+                    + "Dependencies must reference existing types. A cycle returns 400 with its type IDs in cycle.")
     public EventTypeResponse createEventType(@Valid @RequestBody CreateEventTypeRequest request) {
-        throw ContractStub.notImplemented();
+        return service.create(request);
     }
 
     @GetMapping("/{id}")
@@ -67,20 +66,20 @@ public class EventTypeController {
     @PreAuthorize("hasRole('ADMIN')")
     @Operation(operationId = "updateEventType", summary = "Replace an event template",
             description = "ADMIN. Replaces template fields and relations. Existing events retain their copied values. "
-                    + "Cyclic dependencies are rejected; a stale version returns 409.")
+                    + "A dependency cycle returns 400 with its type IDs in cycle. A stale version returns 409.")
     public EventTypeResponse updateEventType(@PathVariable("id") @Min(1) long id,
                                              @Valid @RequestBody UpdateEventTypeRequest request) {
-        throw ContractStub.notImplemented();
+        return service.update(id, request.expectedVersion(), request.template());
     }
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     @PreAuthorize("hasRole('ADMIN')")
     @Operation(operationId = "deleteEventType", summary = "Delete an unused event template",
-            description = "ADMIN. A stale version or a template referenced by events returns 409; "
+            description = "ADMIN. A stale version or a template referenced by events or dependencies returns 409. "
                     + "set active=false to hide a template that is in use.")
     public void deleteEventType(@PathVariable("id") @Min(1) long id,
                                 @RequestParam("expectedVersion") @PositiveOrZero long expectedVersion) {
-        throw ContractStub.notImplemented();
+        service.delete(id, expectedVersion);
     }
 }

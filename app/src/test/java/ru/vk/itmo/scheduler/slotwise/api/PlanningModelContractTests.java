@@ -31,7 +31,7 @@ class PlanningModelContractTests extends ApiContractTestBase {
     void acceptsFiveMinuteGridAndPreparationDays(int minutes) throws Exception {
         mvc.perform(post("/api/event-types").contentType(MediaType.APPLICATION_JSON)
                         .content(TEMPLATE.replace("\"defaultDurationMinutes\":20", "\"defaultDurationMinutes\":" + minutes)))
-                .andExpect(status().isNotImplemented());
+                .andExpect(status().isCreated());
     }
 
     @Test
@@ -81,7 +81,7 @@ class PlanningModelContractTests extends ApiContractTestBase {
     void supportsAnUnboundedDependencyAndValidatesManualEventDependencies() throws Exception {
         mvc.perform(post("/api/event-types").contentType(MediaType.APPLICATION_JSON)
                         .content(TEMPLATE.replace("\"maxGapDays\":2", "\"maxGapDays\":null")))
-                .andExpect(status().isNotImplemented());
+                .andExpect(status().isCreated());
         String event = """
                 {"expectedVersion":0,"title":"Экзамен","description":null,"durationMinutes":20,
                  "format":"ONSITE","preparationDays":2,"commissionSize":0,"requiresChair":false,

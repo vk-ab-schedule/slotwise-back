@@ -53,7 +53,7 @@ public class PlanningEventService {
     public CreateEventsResponse create(long id, long owner, CreateEventsRequest request) {
         people.lockCatalogLinks();
         requireVersion(sessions.owned(id, owner, true), request.expectedVersion());
-        var type = types.get(request.eventTypeId());
+        var type = types.getForCreation(request.eventTypeId());
         if (!type.active()) {
             throw invalid("INACTIVE_EVENT_TYPE", "Выберите активный тип события");
         }

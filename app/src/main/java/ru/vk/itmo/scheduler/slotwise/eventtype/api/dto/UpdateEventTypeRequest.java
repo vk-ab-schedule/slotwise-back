@@ -37,4 +37,9 @@ public record UpdateEventTypeRequest(
     public boolean isCommissionValid() {
         return !Boolean.TRUE.equals(requiresChair) || commissionSize == null || commissionSize > 0;
     }
+
+    public CreateEventTypeRequest template() {
+        return new CreateEventTypeRequest(name, defaultDurationMinutes, granularity, preparationDays,
+                defaultFormat, commissionSize, requiresChair, active, participantRoles, equipmentIds, dependencies);
+    }
 }
