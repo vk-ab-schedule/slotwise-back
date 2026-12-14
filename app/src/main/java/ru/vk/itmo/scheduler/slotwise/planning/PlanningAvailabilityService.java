@@ -4,6 +4,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import ru.vk.itmo.scheduler.slotwise.account.AccountEntity;
 import ru.vk.itmo.scheduler.slotwise.account.AccountRepository;
@@ -70,21 +71,53 @@ public class PlanningAvailabilityService {
         List<IntervalRequest> normalized = normalizer.normalize(request.intervals(), windows(session));
         List<IntervalRequest> previous = personal(id, user);
         if (!normalized.equals(previous)) {
-            busyIntervals.deletePersonal(id, user);
-            for (IntervalRequest interval : normalized) {
-                var entity = new BusyIntervalEntity();
-                entity.setPlanningSessionId(id);
-                entity.setAccountId(user);
-                entity.setStartsAt(interval.startsAt());
-                entity.setEndsAt(interval.endsAt());
-                entity.setImportance(interval.importance());
-                busyIntervals.save(entity);
-            }
+            replacePersonal(id, user, normalized);
             // Editing a submitted calendar keeps its submitted status until collection closes.
             bumpCalendar(participant);
             bump(session);
         }
         return busyResponse(session, participant);
+    }
+
+    /** The caller holds the planning-session lock for the whole decision. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public List<IntervalRequest> registerCriticalUnavailability(PlanningSessionEntity session, long user,
+                                                                 Instant startsAt, Instant endsAt) {
+        long id = session.getId();
+        var key = new SessionParticipantEntity.Key();
+        key.setPlanningSessionId(id);
+        key.setAccountId(user);
+        var participant = participants.findById(key).orElseThrow(() ->
+                conflict("REQUESTER_NOT_PARTICIPANT", "Автор запроса больше не участвует в сессии"));
+
+        var windows = windows(session);
+        var accepted = normalizer.normalize(
+                List.of(new IntervalRequest(startsAt, endsAt, BusyImportance.CRITICAL)), windows);
+        if (accepted.isEmpty()) {
+            throw conflict("CHANGE_REQUEST_OUTSIDE_WORKING_HOURS", "Период запроса вне рабочих часов сессии");
+        }
+        var previous = personal(id, user);
+        var combined = new ArrayList<>(previous);
+        combined.addAll(accepted);
+        var normalized = normalizer.normalize(combined, windows);
+        if (!normalized.equals(previous)) {
+            replacePersonal(id, user, normalized);
+            bumpCalendar(participant);
+        }
+        return accepted;
+    }
+
+    private void replacePersonal(long id, long user, List<IntervalRequest> intervals) {
+        busyIntervals.deletePersonal(id, user);
+        for (IntervalRequest interval : intervals) {
+            var entity = new BusyIntervalEntity();
+            entity.setPlanningSessionId(id);
+            entity.setAccountId(user);
+            entity.setStartsAt(interval.startsAt());
+            entity.setEndsAt(interval.endsAt());
+            entity.setImportance(interval.importance());
+            busyIntervals.save(entity);
+        }
     }
 
     @Transactional

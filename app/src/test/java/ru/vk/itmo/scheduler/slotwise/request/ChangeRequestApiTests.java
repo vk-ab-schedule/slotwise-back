@@ -58,6 +58,10 @@ class ChangeRequestApiTests {
     void acceptsOnceAndMakesUnavailabilityVisibleToReschedulingWithoutChangingPublication() throws Exception {
         long event = fixture.consultation(true);
         long variant = publishAt(event);
+        jdbc.update("""
+                insert into slotwise.busy_interval (planning_session_id, account_id, starts_at, ends_at, importance)
+                values (?, ?, '2027-01-22T13:00:00Z', '2027-01-22T15:00:00Z', 'MEDIUM')
+                """, fixture.session, fixture.student);
         String input = eventInput(event);
         send("/preview", student, input).andExpect(status().isOk())
                 .andExpect(jsonPath("$.publishedVariantId").value(variant))
@@ -84,6 +88,13 @@ class ChangeRequestApiTests {
                 select count(*) from slotwise.busy_interval where planning_session_id = ? and account_id = ?
                   and importance = 'CRITICAL'
                 """, Long.class, fixture.session, fixture.student)).isEqualTo(1L);
+        mvc.perform(get(fixture.path("busy-intervals/me")).cookie(student))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.intervals[*].importance", contains("MEDIUM", "CRITICAL", "MEDIUM")))
+                .andExpect(jsonPath("$.intervals[0].endsAt").value("2027-01-22T14:00:00Z"))
+                .andExpect(jsonPath("$.intervals[1].startsAt").value("2027-01-22T14:00:00Z"))
+                .andExpect(jsonPath("$.intervals[1].endsAt").value("2027-01-22T14:30:00Z"))
+                .andExpect(jsonPath("$.intervals[2].startsAt").value("2027-01-22T14:30:00Z"));
         mvc.perform(get("/api/variants/" + variant + "/reschedule/affected").cookie(owner))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.inputVersion").value(1))
                 .andExpect(jsonPath("$.affectedEventIds", contains((int) event)));
@@ -158,15 +169,44 @@ class ChangeRequestApiTests {
 
         long id = JsonPath.<Number>read(submit(student, variant, eventInput(event)).andExpect(status().isCreated())
                 .andReturn().getResponse().getContentAsString(), "$.id").longValue();
-        decide(id, owner, "ACCEPTED").andExpect(status().isOk()).andExpect(jsonPath("$.status").value("ACCEPTED"));
+        String versionQuery = "select input_version from slotwise.planning_session where id = ?";
+        Long versionBeforeDecision = jdbc.queryForObject(versionQuery, Long.class, fixture.session);
+        decide(id, owner, "ACCEPTED").andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("REQUESTER_NOT_PARTICIPANT"));
+        assertThat(jdbc.queryForObject(versionQuery, Long.class, fixture.session)).isEqualTo(versionBeforeDecision);
         assertThat(jdbc.queryForObject("""
                 select count(*) from slotwise.session_participant where planning_session_id = ? and account_id = ?
                 """, Long.class, fixture.session, fixture.student)).isZero();
         publishAt(event, 2, "2027-01-22T16:00:00Z");
         mvc.perform(get(fixture.path("change-requests")).cookie(student)).andExpect(status().isOk())
-                .andExpect(jsonPath("$[0].status").value("ACCEPTED"));
+                .andExpect(jsonPath("$[0].status").value("PENDING"));
         submit(student, variant, eventInput(event)).andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("PUBLICATION_CHANGED"));
+    }
+
+    @Test
+    void clipsAcceptedPeriodToWorkingWindows() throws Exception {
+        long variant = publishAt(fixture.consultation(true));
+        String interval = """
+                {"startsAt":"2027-01-01T00:00:00Z","endsAt":"2027-02-01T00:00:00Z","reason":"Отъезд"}
+                """;
+        long id = JsonPath.<Number>read(submit(student, variant, interval).andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString(), "$.id").longValue();
+        decide(id, owner, "ACCEPTED").andExpect(status().isOk());
+
+        mvc.perform(get(fixture.path("busy-intervals/me")).cookie(student))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.intervals.length()").value(5))
+                .andExpect(jsonPath("$.intervals[0].startsAt").value("2027-01-18T09:00:00Z"))
+                .andExpect(jsonPath("$.intervals[0].endsAt").value("2027-01-18T19:00:00Z"))
+                .andExpect(jsonPath("$.intervals[4].endsAt").value("2027-01-22T19:00:00Z"));
+    }
+
+    @Test
+    void rejectsNonPositivePathIds() throws Exception {
+        mvc.perform(get("/api/sessions/0/change-requests").cookie(student))
+                .andExpect(status().isBadRequest());
+        decide(-1L, owner, "ACCEPTED").andExpect(status().isBadRequest());
     }
 
     private long publishAt(long event) throws Exception {

@@ -9,6 +9,7 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import ru.vk.itmo.scheduler.slotwise.common.ApiException;
 import ru.vk.itmo.scheduler.slotwise.planning.CollectionStatus;
+import ru.vk.itmo.scheduler.slotwise.planning.PlanningAvailabilityService;
 import ru.vk.itmo.scheduler.slotwise.planning.PlanningSessionEntity;
 import ru.vk.itmo.scheduler.slotwise.planning.PlanningSessionRepository;
 import ru.vk.itmo.scheduler.slotwise.request.api.ChangeRequestDecision;
@@ -42,6 +43,7 @@ public class ChangeRequestService {
     private final JdbcClient jdbc;
     private final PlanningSessionRepository sessions;
     private final Clock clock;
+    private final PlanningAvailabilityService availability;
 
     public List<ChangeRequestResponse> list(long sessionId, long user, boolean organizer) {
         var session = session(sessionId, false);
@@ -127,7 +129,17 @@ public class ChangeRequestService {
             if (!row.endsAt().isAfter(now)) {
                 throw new ApiException(HttpStatus.CONFLICT, "CHANGE_REQUEST_EXPIRED", "Период запроса уже прошёл");
             }
-            registerUnavailability(row);
+            var accepted = availability.registerCriticalUnavailability(session, row.requesterId(),
+                    row.startsAt(), row.endsAt());
+            for (var interval : accepted) {
+                jdbc.sql("""
+                        insert into slotwise.applied_change_request_interval
+                            (request_id, planning_session_id, account_id, starts_at, ends_at)
+                        values (:request, :session, :user, :start, :end)
+                        """).param("request", row.id()).param("session", sessionId).param("user", row.requesterId())
+                        .param("start", Timestamp.from(interval.startsAt()))
+                        .param("end", Timestamp.from(interval.endsAt())).update();
+            }
             session.setInputVersion(Math.incrementExact(session.getInputVersion()));
         }
         jdbc.sql("""
@@ -138,23 +150,6 @@ public class ChangeRequestService {
                 """).param("status", decision.status().name()).param("comment", decision.comment().strip())
                 .param("user", user).param("now", Timestamp.from(now)).param("id", requestId).update();
         return find(sessionId, requestId).response(publishedEvents(sessionId, row.requesterId(), currentPublication(sessionId)));
-    }
-
-    private void registerUnavailability(RequestRow row) {
-        jdbc.sql("""
-                insert into slotwise.busy_interval (planning_session_id, account_id, starts_at, ends_at, importance)
-                select :session, :user, :start, :end, 'CRITICAL'
-                where exists (select from slotwise.session_participant
-                              where planning_session_id = :session and account_id = :user)
-                  and not exists (
-                    select from slotwise.busy_interval where planning_session_id = :session and account_id = :user
-                      and starts_at = :start and ends_at = :end and importance = 'CRITICAL')
-                """).param("session", row.sessionId()).param("user", row.requesterId())
-                .param("start", Timestamp.from(row.startsAt())).param("end", Timestamp.from(row.endsAt())).update();
-        jdbc.sql("""
-                update slotwise.session_participant set calendar_revision = calendar_revision + 1
-                where planning_session_id = :session and account_id = :user
-                """).param("session", row.sessionId()).param("user", row.requesterId()).update();
     }
 
     private PlanningSessionEntity session(long id, boolean lock) {

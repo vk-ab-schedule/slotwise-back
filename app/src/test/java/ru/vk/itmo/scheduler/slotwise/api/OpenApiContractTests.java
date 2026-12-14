@@ -7,6 +7,7 @@ import org.springframework.http.MediaType;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -95,7 +96,7 @@ class OpenApiContractTests extends ApiContractTestBase {
     @Test
     void documentsChangeRequestOperations() throws Exception {
         String requests = "$.paths['/api/sessions/{id}/change-requests']";
-        mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
+        var result = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk())
                 .andExpect(jsonPath(requests + ".get.operationId").value("listChangeRequests"))
                 .andExpect(jsonPath(requests + ".post.responses['201']").exists())
                 .andExpect(jsonPath(requests + ".post.responses['200']").exists())
@@ -106,7 +107,17 @@ class OpenApiContractTests extends ApiContractTestBase {
                 .andExpect(jsonPath("$.paths['/api/sessions/{id}/change-requests/preview'].post.operationId")
                         .value("previewChangeRequest"))
                 .andExpect(jsonPath("$.paths['/api/sessions/{id}/change-requests/{requestId}'].patch.operationId")
-                        .value("decideChangeRequest"));
+                        .value("decideChangeRequest"))
+                .andReturn();
+        var document = JsonPath.parse(result.getResponse().getContentAsString());
+        String schema = "$.components.schemas.ChangeRequestResponse";
+        List<String> required = document.read(schema + ".required");
+        for (String field : List.of("eventId", "decisionComment", "decidedAt")) {
+            Map<String, Object> property = document.read(schema + ".properties." + field);
+            assertTrue(required.contains(field), field);
+            assertTrue(Boolean.TRUE.equals(property.get("nullable"))
+                    || property.get("type") instanceof List<?> types && types.contains("null"), field);
+        }
     }
 
     @Test

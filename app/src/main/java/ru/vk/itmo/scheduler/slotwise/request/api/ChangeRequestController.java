@@ -5,6 +5,7 @@ import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Min;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -35,7 +36,7 @@ public class ChangeRequestController {
     @Operation(operationId = "listChangeRequests", summary = "List change requests",
             description = "The session owner sees all requests. A participant sees only their own requests. "
                     + "Affected events reflect the current publication.")
-    public List<ChangeRequestResponse> list(@PathVariable("id") long sessionId,
+    public List<ChangeRequestResponse> list(@PathVariable("id") @Min(1) long sessionId,
                                             @AuthenticationPrincipal AccountPrincipal user) {
         return requests.list(sessionId, user.getAccountId(), user.getRole() == AccountRole.ORGANIZER);
     }
@@ -46,7 +47,7 @@ public class ChangeRequestController {
             description = "After collection closes, select an upcoming published event or supply a period. "
                     + "Only the caller's current published assignments are considered, including commission membership. "
                     + "Pass the returned publishedVariantId as expectedPublishedVariantId when submitting.")
-    public ChangeRequestPreview.Published preview(@PathVariable("id") long sessionId,
+    public ChangeRequestPreview.Published preview(@PathVariable("id") @Min(1) long sessionId,
                                                    @Valid @RequestBody ChangeRequestInput request,
                                                    @AuthenticationPrincipal AccountPrincipal user) {
         return requests.preview(sessionId, user.getAccountId(), request);
@@ -62,7 +63,7 @@ public class ChangeRequestController {
             content = @Content(schema = @Schema(implementation = ChangeRequestResponse.class)))
     @ApiResponse(responseCode = "200", description = "Existing pending request",
             content = @Content(schema = @Schema(implementation = ChangeRequestResponse.class)))
-    public ResponseEntity<ChangeRequestResponse> create(@PathVariable("id") long sessionId,
+    public ResponseEntity<ChangeRequestResponse> create(@PathVariable("id") @Min(1) long sessionId,
                                                         @Valid @RequestBody ChangeRequestSubmission request,
                                                         @AuthenticationPrincipal AccountPrincipal user) {
         var result = requests.create(sessionId, user.getAccountId(), request);
@@ -74,7 +75,8 @@ public class ChangeRequestController {
     @Operation(operationId = "decideChangeRequest", summary = "Accept or reject a pending request",
             description = "Only the session owner can decide a pending request at the expected version. Accepting "
                     + "registers critical unavailability and increments inputVersion. The publication remains in effect.")
-    public ChangeRequestResponse decide(@PathVariable("id") long sessionId, @PathVariable("requestId") long requestId,
+    public ChangeRequestResponse decide(@PathVariable("id") @Min(1) long sessionId,
+                                        @PathVariable("requestId") @Min(1) long requestId,
                                         @Valid @RequestBody ChangeRequestDecision request,
                                         @AuthenticationPrincipal AccountPrincipal user) {
         return requests.decide(sessionId, requestId, user.getAccountId(), request);
