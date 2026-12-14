@@ -17,6 +17,11 @@ gradle.projectsEvaluated {
         mainClass.set('CompareSolvers')
         maxHeapSize = '2g'
         jvmArgs '--enable-native-access=ALL-UNNAMED'
-        args(System.getenv('SLOTWISE_BENCHMARK_CSV'), System.getenv('SEEDS') ?: '42', System.getenv('LIMITS') ?: '1,10')
+        args(
+                System.getenv('SLOTWISE_BENCHMARK_CSV'),
+                System.getenv('SEEDS') ?: '42',
+                System.getenv('LIMITS') ?: '1,10',
+                System.getenv('DATASETS') ?: 'all'
+        )
     }
 }

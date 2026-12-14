@@ -15,7 +15,7 @@ export SLOTWISE_BENCHMARK_DIR="$bundle" SLOTWISE_BENCHMARK_CSV="$out/results.csv
     git -C "$repo" rev-parse "$ref^{commit}"
     uname -sm
     if [[ -n "${JAVA_HOME:-}" ]]; then "$JAVA_HOME/bin/java" -version; else java -version; fi
-    printf 'Seeds: %s\nLimits (s): %s\n' "${SEEDS:-42}" "${LIMITS:-1,10}"
+    printf 'Seeds: %s\nLimits (s): %s\nDatasets: %s\n' "${SEEDS:-42}" "${LIMITS:-1,10}" "${DATASETS:-all}"
 } 2>&1 | tee "$out/environment.txt"
 git -C "$repo" archive "$ref" | tar -x -C "$snapshot"
 (
