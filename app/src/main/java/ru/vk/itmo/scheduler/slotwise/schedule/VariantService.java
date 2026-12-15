@@ -249,7 +249,7 @@ public class VariantService {
     }
 
     private static List<VariantDiffResponse.ChangedField> diffFields(AssignmentResponse before, AssignmentResponse after) {
-        var fields = new ArrayList<VariantDiffResponse.ChangedField>(4);
+        var fields = new ArrayList<VariantDiffResponse.ChangedField>(5);
         if (!Objects.equals(before.startsAt(), after.startsAt()) || !Objects.equals(before.endsAt(), after.endsAt())) {
             fields.add(VariantDiffResponse.ChangedField.TIME);
         }
@@ -271,6 +271,15 @@ public class VariantService {
                 .map(ScheduleCommissionMemberResponse::accountId).findFirst().orElse(null);
         if (!Objects.equals(beforeChair, afterChair)) {
             fields.add(VariantDiffResponse.ChangedField.CHAIR);
+        }
+        record ParticipantKey(long accountId, ParticipantRole role) {
+        }
+        Set<ParticipantKey> beforeParticipants = before.participants().stream()
+                .map(p -> new ParticipantKey(p.accountId(), p.role())).collect(Collectors.toSet());
+        Set<ParticipantKey> afterParticipants = after.participants().stream()
+                .map(p -> new ParticipantKey(p.accountId(), p.role())).collect(Collectors.toSet());
+        if (!beforeParticipants.equals(afterParticipants)) {
+            fields.add(VariantDiffResponse.ChangedField.PARTICIPANTS);
         }
         return List.copyOf(fields);
     }
@@ -294,7 +303,7 @@ public class VariantService {
             return null;
         }
         return new VariantDiffResponse.AssignmentSnapshot(
-                row.status(), row.startsAt(), row.endsAt(), row.room(), row.commissionMembers());
+                row.status(), row.startsAt(), row.endsAt(), row.room(), row.participants(), row.commissionMembers());
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)

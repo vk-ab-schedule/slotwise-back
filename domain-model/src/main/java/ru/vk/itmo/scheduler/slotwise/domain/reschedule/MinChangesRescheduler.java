@@ -15,7 +15,8 @@ import java.util.TreeSet;
  * Prepares a minimum-change rescheduling problem (M9, MODEL.md «Перестроение», UX-20):
  * only explicitly locked events stay pinned (H9), while the previous schedule becomes the
  * S5 baseline so any solver minimizes the number of changed events. Optionally freezes
- * unaffected days by also pinning assignments on days without any affected baseline events.
+ * unaffected days by pinning assignments on days that have neither affected baseline events
+ * nor feasible placement slots for affected events without a prior placement.
  */
 public final class MinChangesRescheduler {
 
@@ -48,7 +49,9 @@ public final class MinChangesRescheduler {
         TimeGrid grid = currentProblem.grid();
         Set<Integer> affectedDays = new HashSet<>();
         Set<Integer> baseDays = new TreeSet<>();
+        Set<Long> baselineEventIds = new HashSet<>();
         for (Assignment assignment : structuralBase) {
+            baselineEventIds.add(assignment.eventId());
             int day = grid.dayOf(assignment.start());
             baseDays.add(day);
             if (affected.contains(assignment.eventId())) {
@@ -58,6 +61,14 @@ public final class MinChangesRescheduler {
 
         Set<Integer> frozenDays = new TreeSet<>();
         if (freezeUnaffectedDays) {
+            for (long eventId : affected) {
+                if (!baselineEventIds.contains(eventId)) {
+                    for (PlacementCandidates.Candidate candidate
+                            : PlacementCandidates.find(currentProblem, List.of(), eventId, null)) {
+                        affectedDays.add(grid.dayOf(candidate.start()));
+                    }
+                }
+            }
             for (int day : baseDays) {
                 if (!affectedDays.contains(day)) {
                     frozenDays.add(day);

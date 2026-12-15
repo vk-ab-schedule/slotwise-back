@@ -46,6 +46,7 @@ public record VariantDiffResponse(
             @Schema(requiredMode = Schema.RequiredMode.REQUIRED, nullable = true) Instant startsAt,
             @Schema(requiredMode = Schema.RequiredMode.REQUIRED, nullable = true) Instant endsAt,
             @Schema(requiredMode = Schema.RequiredMode.REQUIRED, nullable = true) ScheduleRoomResponse room,
+            @NotNull List<ScheduleParticipantResponse> participants,
             @NotNull List<ScheduleCommissionMemberResponse> commissionMembers) {
     }
 
@@ -60,6 +61,7 @@ public record VariantDiffResponse(
         TIME,
         ROOM,
         COMMISSION,
-        CHAIR
+        CHAIR,
+        PARTICIPANTS
     }
 }

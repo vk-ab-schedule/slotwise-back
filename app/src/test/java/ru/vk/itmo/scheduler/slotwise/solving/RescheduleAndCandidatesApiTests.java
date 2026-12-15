@@ -22,6 +22,7 @@ import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.hasItem;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -359,6 +360,46 @@ class RescheduleAndCandidatesApiTests {
                 .andExpect(jsonPath("$.summary.movedEvents").value(1))
                 .andExpect(jsonPath("$.summary.unchangedEvents").value(1))
                 .andExpect(jsonPath("$.events[0].eventId").value(day0Event));
+    }
+
+    @Test
+    void diffReportsParticipantChangeWhenTimeRoomAndCommissionStayIdentical() throws Exception {
+        long eventId = f.consultation(true);
+        long publishedVariant = f.draft(mvc, api, organizer, 1);
+        mvc.perform(post("/api/variants/{id}/publish", publishedVariant).cookie(organizer).with(api.xsrf())
+                        .contentType(MediaType.APPLICATION_JSON).content("""
+                                {"expectedVersion":0,"confirmUnassigned":false,"confirmStaleData":false}
+                                """))
+                .andExpect(status().isOk());
+
+        // Replace student A with student B while leaving time, room and commission completely valid.
+        jdbc.update("update slotwise.event_participant set account_id = ? where event_id = ? and account_id = ?",
+                f.otherStudent, eventId, f.student);
+        jdbc.update("update slotwise.planning_session set input_version = 1 where id = ?", f.session);
+
+        String jobJson = mvc.perform(post("/api/variants/{id}/reschedule", publishedVariant).cookie(organizer).with(api.xsrf())
+                        .contentType(MediaType.APPLICATION_JSON).content("""
+                                {"expectedInputVersion":1,"mode":"MIN_CHANGES","algorithm":"CP_SAT",
+                                 "timeLimitSeconds":5,"seed":7,"eventIds":[],"freezeUnaffectedDays":false}
+                                """))
+                .andExpect(status().isAccepted())
+                .andReturn().getResponse().getContentAsString();
+        long updatedVariant = awaitVariant(JsonPath.<Number>read(jobJson, "$.id").longValue());
+
+        mvc.perform(get("/api/variants/{id}/diff", updatedVariant).cookie(organizer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.summary.movedEvents").value(1))
+                .andExpect(jsonPath("$.summary.unchangedEvents").value(0))
+                .andExpect(jsonPath("$.summary.affectedPeopleCount").value(3))
+                .andExpect(jsonPath("$.affectedAccountIds",
+                        containsInAnyOrder((int) f.student, (int) f.otherStudent, (int) f.teacher)))
+                .andExpect(jsonPath("$.events.length()").value(1))
+                .andExpect(jsonPath("$.events[0].kind").value("MOVED"))
+                .andExpect(jsonPath("$.events[0].changedFields", contains("PARTICIPANTS")))
+                .andExpect(jsonPath("$.events[0].before.participants[*].accountId",
+                        containsInAnyOrder((int) f.student, (int) f.teacher)))
+                .andExpect(jsonPath("$.events[0].after.participants[*].accountId",
+                        containsInAnyOrder((int) f.otherStudent, (int) f.teacher)));
     }
 
     private Map<String, Object> assignmentRow(long variantId, long eventId) {

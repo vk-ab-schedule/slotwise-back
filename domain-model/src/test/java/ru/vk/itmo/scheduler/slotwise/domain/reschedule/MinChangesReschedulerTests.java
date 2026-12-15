@@ -80,6 +80,59 @@ class MinChangesReschedulerTests {
         assertThat(plan.lockedConflicts()).anyMatch(v -> v.eventIds().contains(1L));
     }
 
+    @Test
+    void unfreezesCandidateDaysForUnassignedAffectedEventSoSingleRoomCanShift() {
+        // Day 0: slots 0..4, Day 1: slots 288..292, single room.
+        // Event 1 sits in the middle of Day 0 [1, 3), leaving no contiguous 2-slot gap without shifting it.
+        // Event 2 is unassigned and its participant is critically busy all of Day 1, so it can only fit on Day 0.
+        // Event 3 sits on Day 1 and should stay frozen.
+        TimeGrid grid = new TimeGrid(
+                Instant.parse("2027-01-18T00:00:00Z"),
+                ZoneOffset.UTC,
+                5,
+                292,
+                List.of(new SlotRange(0, 4), new SlotRange(288, 292)));
+        Problem problem = Problem.builder()
+                .grid(grid)
+                .room(new Room(1, 10, List.of(), List.of()))
+                .person(new Person(1, Person.Role.TEACHER, List.of()))
+                .person(new Person(2, Person.Role.TEACHER, List.of(
+                        new Person.Busy(new SlotRange(288, 292), Person.Busy.Kind.CRITICAL))))
+                .person(new Person(3, Person.Role.TEACHER, List.of()))
+                .event(event(1, 1))
+                .event(event(2, 2))
+                .event(event(3, 3))
+                .weights(Weights.DEFAULT)
+                .build();
+        Assignment middleOfDay0 = new Assignment(1, 1, 1, List.of());
+        Assignment intactDay1 = new Assignment(3, 288, 1, List.of());
+
+        var plan = MinChangesRescheduler.prepare(
+                problem,
+                List.of(middleOfDay0, intactDay1),
+                Set.of(),
+                Set.of(),
+                true);
+
+        assertThat(plan.affectedEventIds()).containsExactly(2L);
+        assertThat(plan.frozenDays()).containsExactly(1);
+        // Event 1 on Day 0 stays free so a solver can shift it to [0, 2) and place Event 2 at [2, 4).
+        assertThat(plan.pinnedEventIds()).containsExactly(3L);
+    }
+
+    @Test
+    void doesNotFreezeAnyDayWhenUnassignedEventCanBePlacedOnEveryBaseDay() {
+        Problem problem = twoDayProblem(List.of());
+        Assignment day0 = new Assignment(1, 0, 1, List.of());
+        Assignment day1 = new Assignment(3, 288, 1, List.of());
+
+        var plan = MinChangesRescheduler.prepare(problem, List.of(day0, day1), Set.of(), Set.of(), true);
+
+        assertThat(plan.affectedEventIds()).containsExactly(2L, 4L);
+        assertThat(plan.frozenDays()).isEmpty();
+        assertThat(plan.pinnedEventIds()).isEmpty();
+    }
+
     private static Problem twoDayProblem(List<Person.Busy> person1Busy) {
         TimeGrid grid = new TimeGrid(
                 Instant.parse("2027-01-18T00:00:00Z"),

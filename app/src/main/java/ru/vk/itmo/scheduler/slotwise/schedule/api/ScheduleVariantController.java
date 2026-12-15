@@ -71,8 +71,9 @@ public class ScheduleVariantController {
             description = "ORGANIZER owner only; inaccessible variants or a base variant from another session "
                     + "return 404. When base is omitted, uses the variant's own baseVariantId (400 "
                     + "BASE_VARIANT_REQUIRED if the variant has none). Reports summary counts, metric deltas, "
-                    + "affected account IDs and changed events (MOVED with changedFields TIME/ROOM/COMMISSION/CHAIR, "
-                    + "ASSIGNED, UNASSIGNED). Set includeUnchanged=true to also include unchanged events.")
+                    + "affected account IDs and changed events (MOVED with changedFields TIME/ROOM/COMMISSION/CHAIR/"
+                    + "PARTICIPANTS, ASSIGNED, UNASSIGNED), including before/after participant rosters. Set "
+                    + "includeUnchanged=true to also include unchanged events.")
     public VariantDiffResponse getVariantDiff(@PathVariable("id") @Min(1) long id,
                                               @RequestParam(name = "base", required = false) @Min(1) Long baseVariantId,
                                               @RequestParam(name = "includeUnchanged", defaultValue = "false") boolean includeUnchanged,
