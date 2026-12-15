@@ -61,6 +61,8 @@ class OpenApiContractTests extends ApiContractTestBase {
                 .andExpect(jsonPath("$.paths['/api/variants/{id}/assignments/{eventId}'].patch").exists())
                 .andExpect(jsonPath("$.paths['/api/variants/{id}/assignments/{eventId}/candidates'].get.responses['200'].content['application/json'].schema.items['$ref']")
                         .value("#/components/schemas/AssignmentCandidate"))
+                .andExpect(jsonPath("$.paths['/api/variants/{id}/diff'].get.operationId").value("getVariantDiff"))
+                .andExpect(jsonPath("$.paths['/api/variants/{id}/reschedule'].post.operationId").value("rescheduleVariant"))
                 .andExpect(jsonPath("$.paths['/api/variants/{id}/publish'].post").exists())
                 .andExpect(jsonPath("$.paths['/api/me/schedule'].get").exists());
     }

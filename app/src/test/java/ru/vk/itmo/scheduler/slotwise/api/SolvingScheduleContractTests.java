@@ -58,6 +58,16 @@ class SolvingScheduleContractTests extends ApiContractTestBase {
                 .andExpect(status().isOk());
         mvc.perform(post("/api/variants/1/reschedule").contentType(MediaType.APPLICATION_JSON).content(RESCHEDULE))
                 .andExpect(status().isAccepted());
+        mvc.perform(post("/api/variants/1/reschedule").contentType(MediaType.APPLICATION_JSON)
+                        .content(RESCHEDULE.replace("\"PARTIAL\"", "\"MIN_CHANGES\"")
+                                .replace("}", ",\"freezeUnaffectedDays\":true}")))
+                .andExpect(status().isAccepted());
+        mvc.perform(get("/api/variants/1/diff"))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/variants/1/diff").param("base", "2").param("includeUnchanged", "true"))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/variants/1/diff").param("base", "0"))
+                .andExpect(status().isBadRequest());
     }
 
     static Stream<String> invalidRescheduleRequests() {

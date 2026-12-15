@@ -1,10 +1,12 @@
 package ru.vk.itmo.scheduler.slotwise.solver.cpsat;
 
+import com.google.ortools.sat.BoolVar;
 import com.google.ortools.sat.CpModel;
 import com.google.ortools.sat.IntVar;
 import com.google.ortools.sat.LinearExpr;
 import com.google.ortools.sat.LinearExprBuilder;
 import com.google.ortools.sat.Literal;
+import ru.vk.itmo.scheduler.slotwise.domain.Assignment;
 import ru.vk.itmo.scheduler.slotwise.domain.BusyRules;
 import ru.vk.itmo.scheduler.slotwise.domain.Event;
 import ru.vk.itmo.scheduler.slotwise.domain.Person;
@@ -23,7 +25,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Builds the S1-S4 penalty for the second phase.
+ * Builds the S1-S5 penalty for the second phase.
  */
 final class CpsatObjective {
     private static final long[] NO_BUSY_TIME = new long[0];
@@ -78,6 +80,9 @@ final class CpsatObjective {
         }
         if (weights.commissionLoadSpread() > 0 && problem.commissionPool().size() > 1) {
             addUnfairness(schedule, (long) minutes * weights.commissionLoadSpread());
+        }
+        if (weights.movedEvents() > 0 && !problem.baseline().isEmpty()) {
+            addMoves(schedule, weights.movedEvents());
         }
     }
 
@@ -140,6 +145,48 @@ final class CpsatObjective {
         model.addMinEquality(minimum, workloads);
         model.addMaxEquality(maximum, workloads);
         penalty.addTerm(maximum, weight).addTerm(minimum, -weight);
+    }
+
+    private void addMoves(CpsatModel schedule, long weight) {
+        for (Assignment base : problem.baseline()) {
+            Placement placement = schedule.events.get(base.eventId());
+            if (!canMatchBaseline(placement, base)) {
+                penalty.add(weight);
+                continue;
+            }
+            BoolVar unchanged = model.newBoolVar("unchanged_" + base.eventId());
+            model.addImplication(unchanged, placement.assigned);
+            model.addEquality(placement.start, base.start()).onlyEnforceIf(unchanged);
+            model.addImplication(unchanged, placement.rooms.get(base.roomId()));
+            for (long memberId : base.commission()) {
+                model.addImplication(unchanged, placement.members.get(memberId));
+            }
+            if (base.chair().isPresent()) {
+                model.addImplication(unchanged, placement.chairs.get(base.chair().getAsLong()));
+            } else if (!placement.chairs.isEmpty()) {
+                model.addEquality(CpsatModel.sum(placement.chairs.values().stream().toList()), 0)
+                        .onlyEnforceIf(unchanged);
+            }
+            penalty.addTerm(unchanged.not(), weight);
+        }
+    }
+
+    private static boolean canMatchBaseline(Placement placement, Assignment base) {
+        if (placement == null || !placement.starts.get(base.start()) || !placement.rooms.containsKey(base.roomId())) {
+            return false;
+        }
+        if (base.commission().size() != placement.event.commission().size()) {
+            return false;
+        }
+        for (long memberId : base.commission()) {
+            if (!placement.members.containsKey(memberId)) {
+                return false;
+            }
+        }
+        if (base.chair().isPresent()) {
+            return placement.chairs.containsKey(base.chair().getAsLong());
+        }
+        return !placement.event.commission().chairRequired();
     }
 
     private long[] busyPrefix(Person person, Event.Scope scope) {
