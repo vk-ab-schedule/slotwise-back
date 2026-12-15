@@ -53,6 +53,11 @@ jobs:
             **/build/test-results/
           if-no-files-found: ignore
           retention-days: 7
+      - name: Build and smoke-test a local PR image
+        if: github.event_name == 'pull_request'
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: bash .github/test-image.sh
       - name: Save tested release files
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == format('refs/heads/{0}', vars.ACTIVE_SPRINT || 'sprint/3'))
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
