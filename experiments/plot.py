@@ -18,12 +18,20 @@ solvers = [s for s in preferred_solvers if s in seen_solvers] + [s for s in seen
 datasets = list(dict.fromkeys(row["dataset"] for row in rows))
 
 
+def is_no_phase2(row):
+    return row["status"] == "FEASIBLE_NO_PHASE2"
+
+
 def score(row):
     return (int(row["U"]), int(row["P"])) if row["U"] and row["P"] else None
 
 
 def value(row, item):
-    return f"{item[0]}, {item[1]}" if item is not None else row["status"]
+    if item is None:
+        return row["status"]
+    if is_no_phase2(row):
+        return f"{item[0]}, {item[1]} (без 2-го этапа)"
+    return f"{item[0]}, {item[1]}"
 
 
 groups = defaultdict(dict)
@@ -36,6 +44,7 @@ out = [
     "# Качество расписаний",
     "",
     "U — неназначенные события, P — штраф. Меньше лучше. P сравнивается при одинаковом U.",
+    "Пометка «без 2-го этапа» (`FEASIBLE_NO_PHASE2`) означает, что оптимизация штрафа P не запускалась из-за лимита размера модели.",
     "",
     header,
     separator,
@@ -45,6 +54,7 @@ for (dataset, seed, limit), group in groups.items():
     scored = {solver: score(group[solver]) for solver in solvers if solver in group}
     feasible = {solver: item for solver, item in scored.items() if item is not None}
     has_error = any(row["status"].startswith("ERROR") for row in group.values())
+    has_no_phase2 = any(is_no_phase2(row) for row in group.values())
     if not feasible:
         winner = "Ошибка прогона" if has_error else "Нет решения"
     else:
@@ -54,8 +64,13 @@ for (dataset, seed, limit), group in groups.items():
             winner = "Ничья"
         else:
             winner = ", ".join(best_solvers)
+        notes = []
         if has_error:
-            winner += " (есть ошибки)"
+            notes.append("есть ошибки")
+        if has_no_phase2:
+            notes.append("без 2-го этапа")
+        if notes:
+            winner += f" ({'; '.join(notes)})"
     cells = [value(group[solver], scored[solver]) if solver in group else "—" for solver in solvers]
     out.append(f"| {dataset} | {seed} | {limit} | " + " | ".join(cells) + f" | {winner} |")
 
@@ -75,6 +90,7 @@ def draw_runtime():
     limits = sorted({int(row["limit_seconds"]) for row in rows})
     seeds = sorted({row["seed"] for row in rows}, key=int)
     measurements = defaultdict(list)
+    partial_phase = defaultdict(list)
     errors = defaultdict(list)
     event_counts = {}
     for row in rows:
@@ -84,6 +100,8 @@ def draw_runtime():
         seconds = float(row["wall_ms"]) / 1_000
         if row["status"].startswith("ERROR") or row["status"] == "NO_SOLUTION":
             errors[key].append(seconds)
+        elif is_no_phase2(row):
+            partial_phase[key].append(seconds)
         else:
             measurements[key].append(seconds)
 
@@ -113,10 +131,18 @@ def draw_runtime():
             symbol = symbols.get(solver, "D")
             for position, dataset in enumerate(datasets):
                 values = measurements[limit, dataset, solver]
+                partial = partial_phase[limit, dataset, solver]
                 failed = errors[limit, dataset, solver]
                 if failed:
                     ax.scatter([position + offset] * len(failed), failed, marker="x", color=color,
                                s=50, linewidths=1.8, zorder=4)
+                if partial:
+                    med_p = median(partial)
+                    ax.scatter(position + offset, med_p, facecolors="none", edgecolors=color, marker=symbol,
+                               s=52, linewidths=1.6, zorder=4)
+                    dy = 10 if idx % 2 == 1 else -14
+                    ax.annotate(f"{med_p:.3g}*", (position + offset, med_p), xytext=(0, dy),
+                                textcoords="offset points", ha="center", fontsize=7.5, color=color)
                 if not values:
                     continue
                 med = median(values)
@@ -133,6 +159,9 @@ def draw_runtime():
         for solver in solvers
     ]
     handles.append(Line2D([], [], color="#718094", linestyle="--", label="Лимит времени"))
+    if any(partial_phase.values()):
+        handles.append(Line2D([], [], color="#5d4756", marker="s", markerfacecolor="none",
+                              linestyle="none", label="Без 2-го этапа (лимит модели)"))
     if any(errors.values()):
         handles.append(Line2D([], [], color="#5d4756", marker="x", linestyle="none", label="Ошибка / нет решения"))
     fig.legend(handles=handles, loc="outside lower center", frameon=False, ncol=len(handles),

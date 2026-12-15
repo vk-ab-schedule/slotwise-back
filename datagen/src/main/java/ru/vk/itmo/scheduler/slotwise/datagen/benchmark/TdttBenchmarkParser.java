@@ -32,9 +32,14 @@ import java.util.regex.Pattern;
  *
  * <p>Each candidate defense becomes an individual onsite event with the candidate and their supervisor
  * as mandatory participants, and a commission drawn from the faculty pool (H6) with a Level-1 full
- * professor required as chair. Simultaneous sessions share a day block with parallel rooms; non-simultaneous
- * sessions occupy separate day blocks of {@code MaxCandidates} slots each so per-session capacity and
- * faculty unavailability (H4) map directly.
+ * professor required as chair. Non-simultaneous sessions occupy separate day blocks of
+ * {@code MaxCandidates} slots each so per-session capacity and faculty unavailability (H4) map 1-to-1.
+ *
+ * <p>When an instance contains simultaneous sessions (such as {@code tdtt-toy}), simultaneous sessions
+ * share a day block with one dedicated room per session; supervisor unavailability for a specific
+ * simultaneous session is enforced via room equipment exclusion tags (H5), while asymmetric
+ * unavailability of commission members across simultaneous sessions is relaxed to the intersection of
+ * the block because {@link Person.Busy} in SlotWise is time-based rather than room-based.
  */
 public final class TdttBenchmarkParser {
     private static final LocalDate FIRST_DAY = LocalDate.of(2026, 6, 1);
@@ -86,17 +91,42 @@ public final class TdttBenchmarkParser {
         Instant origin = FIRST_DAY.atStartOfDay(ZoneOffset.UTC).toInstant();
         TimeGrid grid = new TimeGrid(origin, ZoneOffset.UTC, SLOT_MINUTES, slotCount, workingPeriods);
 
-        int roomCount = blocks.stream().mapToInt(List::size).max().orElse(1);
+        boolean hasSimultaneous = blocks.stream().anyMatch(block -> block.size() > 1);
         int roomCapacity = commissionSize + 2;
-        List<Room> rooms = new ArrayList<>(roomCount);
-        for (int r = 0; r < roomCount; r++) {
-            List<SlotRange> roomBusy = new ArrayList<>();
-            for (int b = 0; b < blockCount; b++) {
-                if (r >= blocks.get(b).size()) {
-                    roomBusy.add(workingPeriods.get(b));
-                }
+        List<Room> rooms;
+        int[] blockOfSession = new int[sessions + 1];
+        Set<Integer> simultaneousSessions = new LinkedHashSet<>();
+        for (int b = 0; b < blockCount; b++) {
+            List<Integer> block = blocks.get(b);
+            for (int session : block) {
+                blockOfSession[session] = b;
             }
-            rooms.add(new Room(r + 1L, roomCapacity, List.of(), roomBusy, false));
+            if (block.size() > 1) {
+                simultaneousSessions.addAll(block);
+            }
+        }
+        if (!hasSimultaneous) {
+            rooms = List.of(new Room(1L, roomCapacity, List.of(), List.of(), false));
+        } else {
+            // Give each session its own room (open only in its block) so supervisor unavailability for a
+            // specific simultaneous session can be enforced via exclusion equipment tags (every room except s
+            // carries tag s; an event whose supervisor is unavailable in session s requires tag s).
+            rooms = new ArrayList<>(sessions);
+            for (int s = 1; s <= sessions; s++) {
+                List<SlotRange> roomBusy = new ArrayList<>(blockCount - 1);
+                for (int b = 0; b < blockCount; b++) {
+                    if (b != blockOfSession[s]) {
+                        roomBusy.add(workingPeriods.get(b));
+                    }
+                }
+                List<Long> equipment = new ArrayList<>(simultaneousSessions.size());
+                for (int simSession : simultaneousSessions) {
+                    if (simSession != s) {
+                        equipment.add((long) simSession);
+                    }
+                }
+                rooms.add(new Room(s, roomCapacity, equipment, roomBusy, false));
+            }
         }
 
         List<Person> people = new ArrayList<>(facultyMembers + candidates);
@@ -106,8 +136,9 @@ public final class TdttBenchmarkParser {
             Set<Integer> unavSessions = unavailability.get(f);
             List<Person.Busy> busy = new ArrayList<>();
             for (int b = 0; b < blockCount; b++) {
-                // For non-simultaneous blocks (size 1) this is exact; for simultaneous blocks, block only
-                // if the faculty member is unavailable in every session of that block.
+                // Exact for non-simultaneous blocks (size 1). For simultaneous blocks, time-based Person.Busy
+                // can only block the whole block when the faculty member is unavailable in every session of it;
+                // per-session supervisor unavailability in simultaneous blocks is enforced via room tags below.
                 if (unavSessions.containsAll(blocks.get(b))) {
                     busy.add(new Person.Busy(workingPeriods.get(b), Person.Busy.Kind.CRITICAL));
                 }
@@ -120,7 +151,20 @@ public final class TdttBenchmarkParser {
         Event.CommissionRequirement commissionRequirement = new Event.CommissionRequirement(commissionSize, true);
         for (int c = 0; c < candidates; c++) {
             long studentId = facultyMembers + c + 1L;
+            int supervisorIndex = supervisors.get(c) - 1;
             long supervisorId = supervisors.get(c);
+            List<Long> requiredEquipment = List.of();
+            if (hasSimultaneous) {
+                Set<Integer> supervisorUnav = unavailability.get(supervisorIndex);
+                List<Long> excludedSessions = new ArrayList<>();
+                for (int simSession : simultaneousSessions) {
+                    List<Integer> block = blocks.get(blockOfSession[simSession]);
+                    if (supervisorUnav.contains(simSession) && !supervisorUnav.containsAll(block)) {
+                        excludedSessions.add((long) simSession);
+                    }
+                }
+                requiredEquipment = excludedSessions;
+            }
             people.add(new Person(studentId, Person.Role.STUDENT, List.of()));
             events.add(new Event(
                     c + 1L,
@@ -130,7 +174,7 @@ public final class TdttBenchmarkParser {
                     List.of(supervisorId, studentId),
                     commissionRequirement,
                     List.of(supervisorId),
-                    List.of(),
+                    requiredEquipment,
                     0));
         }
 

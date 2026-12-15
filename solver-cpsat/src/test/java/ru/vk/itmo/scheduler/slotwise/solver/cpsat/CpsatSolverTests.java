@@ -294,6 +294,26 @@ class CpsatSolverTests {
         assertThat(result.score()).contains(new Score(1, 0));
     }
 
+    @Test
+    void reportsQualityPhaseSkippedWhenTransitionArcLimitIsExceeded() {
+        Problem problem = problem(new SlotRange(0, 6))
+                .room(new Room(2, 30, List.of(), List.of()))
+                .person(new Person(1, Person.Role.TEACHER, List.of(
+                        new Person.Busy(new SlotRange(0, 6), Person.Busy.Kind.LOW))))
+                .event(event(1, Event.Scope.INDIVIDUAL, 2, List.of(1L)))
+                .event(event(2, Event.Scope.INDIVIDUAL, 2, List.of(1L)))
+                .build();
+
+        CpsatSolver.SolveOutcome outcome = new CpsatSolver(Optional.empty(), 1L)
+                .solveWithDiagnostics(problem, PARAMS, ProgressListener.NONE);
+
+        assertThat(outcome.qualityPhaseSkipped()).isTrue();
+        assertThat(outcome.limitReason()).contains("transition model exceeds limit");
+        assertThat(outcome.result().status()).isEqualTo(SolveStatus.FEASIBLE);
+        assertThat(outcome.result().assignments()).hasSize(2);
+        assertThat(ScheduleValidator.validate(problem, outcome.result().assignments()).feasible()).isTrue();
+    }
+
     private static Problem.ProblemBuilder problem(SlotRange... workingPeriods) {
         int horizon = List.of(workingPeriods).stream().mapToInt(SlotRange::end).max().orElseThrow();
         return Problem.builder()

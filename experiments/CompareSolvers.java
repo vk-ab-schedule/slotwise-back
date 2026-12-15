@@ -6,6 +6,7 @@ import ru.vk.itmo.scheduler.slotwise.domain.solver.ProgressListener;
 import ru.vk.itmo.scheduler.slotwise.domain.solver.SchedulingSolver;
 import ru.vk.itmo.scheduler.slotwise.domain.solver.SolveParams;
 import ru.vk.itmo.scheduler.slotwise.domain.solver.SolveResult;
+import ru.vk.itmo.scheduler.slotwise.domain.solver.SolveStatus;
 import ru.vk.itmo.scheduler.slotwise.domain.validation.ScheduleValidator;
 import ru.vk.itmo.scheduler.slotwise.domain.validation.SoftConstraint;
 import ru.vk.itmo.scheduler.slotwise.solver.cpsat.CpsatSolver;
@@ -118,8 +119,17 @@ public final class CompareSolvers {
                             int limit, SolveParams params, Solver solver) {
         long start = System.nanoTime();
         SolveResult result;
+        boolean qualityPhaseSkipped = false;
+        String limitReason = null;
         try {
-            result = solver.algorithm().solve(problem, params, ProgressListener.NONE);
+            if (solver.algorithm() instanceof CpsatSolver cpsat) {
+                CpsatSolver.SolveOutcome outcome = cpsat.solveWithDiagnostics(problem, params, ProgressListener.NONE);
+                result = outcome.result();
+                qualityPhaseSkipped = outcome.qualityPhaseSkipped();
+                limitReason = outcome.limitReason();
+            } else {
+                result = solver.algorithm().solve(problem, params, ProgressListener.NONE);
+            }
         } catch (RuntimeException | OutOfMemoryError error) {
             double elapsed = (System.nanoTime() - start) / 1_000_000.0;
             Throwable cause = error;
@@ -136,16 +146,18 @@ public final class CompareSolvers {
             return;
         }
         double milliseconds = (System.nanoTime() - start) / 1_000_000.0;
+        String status = qualityPhaseSkipped && result.status() == SolveStatus.FEASIBLE
+                ? "FEASIBLE_NO_PHASE2" : result.status().name();
         if (result.score().isEmpty()) {
             csv.printf(Locale.ROOT, "%s,%d,%d,%d,%s,%.3f,%s,,,,,,,,%n",
-                    dataset, problem.events().size(), seed, limit, solver.name(), milliseconds, result.status());
+                    dataset, problem.events().size(), seed, limit, solver.name(), milliseconds, status);
         } else {
             var validation = ScheduleValidator.validate(problem, result.assignments());
             var score = validation.score();
             var raw = validation.rawPenalties();
             String bound = result.penaltyBound().isPresent() ? Long.toString(result.penaltyBound().getAsLong()) : "";
             csv.printf(Locale.ROOT, "%s,%d,%d,%d,%s,%.3f,%s,%d,%d,%d,%d,%s,%.4f,%.4f,%.4f%n",
-                    dataset, problem.events().size(), seed, limit, solver.name(), milliseconds, result.status(),
+                    dataset, problem.events().size(), seed, limit, solver.name(), milliseconds, status,
                     result.assignments().size(), score.unassigned(), score.penalty(), validation.violations().size(), bound,
                     raw.getOrDefault(SoftConstraint.S1, 0L) / 60.0,
                     raw.getOrDefault(SoftConstraint.S2, 0L) / 60.0, validation.commissionLoadStdDevMinutes() / 60.0);
@@ -154,7 +166,8 @@ public final class CompareSolvers {
             }
         }
         csv.flush();
-        System.out.printf(Locale.ROOT, "%-13s %2ds %-8s %9.3f ms  %s  %s%n",
-                dataset, limit, solver.name(), milliseconds, result.status(), result.score().map(Object::toString).orElse("-"));
+        String note = limitReason != null ? " [" + limitReason + "]" : "";
+        System.out.printf(Locale.ROOT, "%-13s %2ds %-8s %9.3f ms  %s  %s%s%n",
+                dataset, limit, solver.name(), milliseconds, status, result.score().map(Object::toString).orElse("-"), note);
     }
 }

@@ -3,13 +3,17 @@ package ru.vk.itmo.scheduler.slotwise.datagen.benchmark;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import ru.vk.itmo.scheduler.slotwise.domain.Assignment;
 import ru.vk.itmo.scheduler.slotwise.domain.CommissionCandidate;
 import ru.vk.itmo.scheduler.slotwise.domain.Event;
 import ru.vk.itmo.scheduler.slotwise.domain.Person;
 import ru.vk.itmo.scheduler.slotwise.domain.Problem;
 import ru.vk.itmo.scheduler.slotwise.domain.Room;
+import ru.vk.itmo.scheduler.slotwise.domain.validation.ScheduleValidator;
+import ru.vk.itmo.scheduler.slotwise.domain.validation.Violation;
 
 import java.util.List;
+import java.util.OptionalLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -137,25 +141,35 @@ class BenchmarkParsersTests {
         assertThat(toy.events()).hasSize(13);
         assertThat(toy.commissionPool()).hasSize(12);
         assertThat(toy.commissionPool()).filteredOn(CommissionCandidate::canChair).hasSize(3);
-        // Sessions 1 and 3 are simultaneous -> 2 blocks, 2 rooms (room 2 busy on block 1).
+        // Sessions 1 and 3 are simultaneous -> 2 blocks, 3 per-session rooms (each open only in its block).
         assertThat(toy.grid().workingPeriods()).hasSize(2);
-        assertThat(toy.rooms()).hasSize(2);
-        assertThat(toy.rooms().get(1).busy()).hasSize(1);
+        assertThat(toy.rooms()).hasSize(3);
+        assertThat(toy.rooms()).allMatch(room -> room.busy().size() == 1);
         assertThat(toy.events()).allSatisfy(event -> {
             assertThat(event.commission()).isEqualTo(new Event.CommissionRequirement(4, true));
             assertThat(event.participants()).hasSize(2).containsAll(event.commissionExcluded());
         });
+        // Supervisor #1 is unavailable in session #1 (room 1) but available in parallel session #3 (room 3).
+        List<Long> validCommission = List.of(2L, 3L, 6L, 7L);
+        Assignment inForbiddenSession1 = new Assignment(1L, 0, 1L, validCommission, OptionalLong.of(2L));
+        Assignment inAllowedSession3 = new Assignment(1L, 0, 3L, validCommission, OptionalLong.of(2L));
+        assertThat(ScheduleValidator.validate(toy, List.of(inForbiddenSession1)).violations())
+                .extracting(Violation::reason)
+                .contains(Violation.Reason.ROOM_LACKS_EQUIPMENT);
+        assertThat(ScheduleValidator.validate(toy, List.of(inAllowedSession3)).violations()).isEmpty();
 
         Problem real02 = ExternalBenchmark.TDTT_REAL02.load();
         assertThat(real02.events()).hasSize(34);
         assertThat(real02.commissionPool()).hasSize(79);
         assertThat(real02.commissionPool()).filteredOn(CommissionCandidate::canChair).hasSize(19);
         assertThat(real02.rooms()).hasSize(1);
+        assertThat(real02.rooms().getFirst().equipment()).isEmpty();
         assertThat(real02.grid().workingPeriods()).hasSize(5);
 
         Problem real01 = ExternalBenchmark.TDTT_REAL01.load();
         assertThat(real01.events()).hasSize(143);
         assertThat(real01.commissionPool()).hasSize(155);
+        assertThat(real01.rooms()).hasSize(1);
         assertThat(real01.grid().workingPeriods()).hasSize(16);
     }
 
