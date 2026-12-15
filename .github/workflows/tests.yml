@@ -53,3 +53,21 @@ jobs:
             **/build/test-results/
           if-no-files-found: ignore
           retention-days: 7
+      - name: Save tested release files
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == format('refs/heads/{0}', vars.ACTIVE_SPRINT || 'sprint/3'))
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-files
+          path: app/build/libs/slotwise-back.jar
+          if-no-files-found: error
+          retention-days: 2
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == format('refs/heads/{0}', vars.ACTIVE_SPRINT || 'sprint/3'))
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
+    uses: ./.github/workflows/release.yml

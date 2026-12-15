@@ -102,7 +102,7 @@ Java 25, Lombok, JUnit 5 и AssertJ подключаются плагином. �
 
 GitHub Actions запускает проверку `Backend tests` для каждого PR, после push в `main` и `sprint/*`, а также вручную через Actions. Команда `./gradlew build --no-daemon --stacktrace --console=plain` собирает все модули, запускает тесты и `verifyNoSpring`; PostgreSQL для тестов поднимает Testcontainers на runner. JDK — Temurin 25.
 
-JUnit XML и HTML-отчёты сохраняются в артефакте `test-reports` на 7 дней, в том числе при падении тестов. Сборка Docker-образов и деплой пока не настроены.
+JUnit XML и HTML-отчёты сохраняются в артефакте `test-reports` на 7 дней, в том числе при падении тестов.
 
 Для merge нужен один апрув от `@vk-ab-schedule/dream-team`. Это требование включается в правилах защиты веток GitHub.
 
@@ -143,3 +143,9 @@ Reverse proxy должен передавать `X-Forwarded-Proto`: по нем
 3. PR в `sprint/N` с `Closes #N`, зелёный CI, апрув участника Dream team.
 
 Подробности — в [DEVELOPMENT.md](https://github.com/vk-ab-schedule/slotwise-doc/blob/main/DEVELOPMENT.md).
+
+## Релиз на стенд D4
+
+После успешных проверок push в `main` или активный спринт (`ACTIVE_SPRINT`, по умолчанию `sprint/3`) запускает release.yml. В PR образ не публикуется. Выпуск использует проверенные файлы из текущего запуска CI, публикует `ghcr.io/vk-ab-schedule/slotwise-back:<SHA>` и подписывает происхождение образа. Digest доступен в сводке Actions.
+
+Если задана переменная репозитория `DEPLOY_APP_CLIENT_ID`, окружение `release` использует секрет `DEPLOY_APP_PRIVATE_KEY` для вызова deploy.yml в slotwise-infra. Без переменной образ можно выпустить вручную через infra. В GitHub Packages дайте slotwise-infra доступ Read. Порядок первого запуска и переключения спринтов описан в README slotwise-infra. SSH-ключи и пароли стенда здесь не нужны.
