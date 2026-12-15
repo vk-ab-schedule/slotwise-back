@@ -5,6 +5,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import ru.vk.itmo.scheduler.slotwise.datagen.DatasetGenerator;
 import ru.vk.itmo.scheduler.slotwise.datagen.DatasetProfile;
+import ru.vk.itmo.scheduler.slotwise.datagen.benchmark.ExternalBenchmark;
 import ru.vk.itmo.scheduler.slotwise.domain.Assignment;
 import ru.vk.itmo.scheduler.slotwise.domain.solver.ProgressListener;
 import ru.vk.itmo.scheduler.slotwise.domain.solver.SolveParams;
@@ -63,5 +64,17 @@ class GreedySolverTests {
         var result = solver.solve(pinned, params, ProgressListener.NONE);
         assertThat(result.status()).isEqualTo(SolveStatus.NO_SOLUTION);
         assertThat(result.assignments()).isEmpty();
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ExternalBenchmark.class, names = {"CBCTT_COMP01", "EXAM_SET12", "TDTT_TOY"})
+    void solvesBundledExternalBenchmarksWithoutHardViolations(ExternalBenchmark benchmark) {
+        var problem = benchmark.load();
+        var result = solver.solve(problem, params, ProgressListener.NONE);
+        var validation = ScheduleValidator.validate(problem, result.assignments());
+
+        assertThat(validation.violations()).isEmpty();
+        assertThat(result.score()).contains(validation.score());
+        assertThat(result.assignments()).hasSizeGreaterThan(problem.events().size() / 2);
     }
 }

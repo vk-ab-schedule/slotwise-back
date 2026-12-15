@@ -15,6 +15,7 @@ import ru.vk.itmo.scheduler.slotwise.domain.solver.SolveStatus;
 import ru.vk.itmo.scheduler.slotwise.domain.validation.ScheduleValidator;
 import ru.vk.itmo.scheduler.slotwise.domain.validation.Validation;
 import ru.vk.itmo.scheduler.slotwise.solver.cpsat.exception.BudgetExhaustedException;
+import ru.vk.itmo.scheduler.slotwise.solver.cpsat.exception.ModelLimitExceededException;
 
 import java.time.Duration;
 import java.util.List;
@@ -36,14 +37,23 @@ public final class CpsatSolver implements SchedulingSolver {
         Loader.loadNativeLibraries();
     }
 
+    public record SolveOutcome(SolveResult result, boolean qualityPhaseSkipped, String limitReason) {
+    }
+
     private final Optional<SchedulingSolver> greedy;
+    private final long maxTransitionArcs;
 
     public CpsatSolver() {
-        greedy = Optional.empty();
+        this(Optional.empty(), CpsatObjective.DEFAULT_MAX_TRANSITION_ARCS);
     }
 
     public CpsatSolver(SchedulingSolver greedy) {
-        this.greedy = Optional.of(greedy);
+        this(Optional.of(greedy), CpsatObjective.DEFAULT_MAX_TRANSITION_ARCS);
+    }
+
+    CpsatSolver(Optional<SchedulingSolver> greedy, long maxTransitionArcs) {
+        this.greedy = Objects.requireNonNull(greedy);
+        this.maxTransitionArcs = maxTransitionArcs;
     }
 
     @Override
@@ -53,13 +63,25 @@ public final class CpsatSolver implements SchedulingSolver {
 
     @Override
     public SolveResult solve(Problem problem, SolveParams params, ProgressListener progress) {
+        return solveWithDiagnostics(problem, params, progress).result();
+    }
+
+    /**
+     * Runs CP-SAT and reports whether Phase 2 (soft-penalty optimization) was skipped due to a model size limit,
+     * so callers such as benchmarks can distinguish Phase-1-only results from full optimization runs.
+     */
+    public SolveOutcome solveWithDiagnostics(Problem problem, SolveParams params, ProgressListener progress) {
         Run run = new Run(problem, params, progress);
         try {
             optimize(run);
         } catch (BudgetExhaustedException ignored) {
             // An interrupted or timed-out run can still return its best feasible schedule.
+        } catch (ModelLimitExceededException limit) {
+            // Keep the valid Phase 1 schedule, but record explicitly that Phase 2 did not run.
+            run.qualityPhaseSkipped = true;
+            run.limitReason = limit.getMessage();
         }
-        return run.result();
+        return new SolveOutcome(run.result(), run.qualityPhaseSkipped, run.limitReason);
     }
 
     private void optimize(Run run) {
@@ -97,7 +119,7 @@ public final class CpsatSolver implements SchedulingSolver {
         }
 
         run.checkpoint();
-        var penalty = new CpsatObjective(schedule, run::checkpoint).expression();
+        var penalty = new CpsatObjective(schedule, run::checkpoint, maxTransitionArcs).expression();
         schedule.model.addEquality(schedule.assignedCount, run.best.assignments().size());
         schedule.hint(run.best.assignments());
         schedule.model.minimize(penalty);
@@ -128,7 +150,7 @@ public final class CpsatSolver implements SchedulingSolver {
 
     private void warmStart(Run run, SchedulingSolver baseline) {
         run.checkpoint();
-        long allowance = Math.min(run.remainingNanos(), run.budgetNanos / 10);
+        long allowance = Math.min(run.remainingNanos(), run.budgetNanos / 5);
         if (allowance <= 0) {
             return;
         }
@@ -251,6 +273,8 @@ public final class CpsatSolver implements SchedulingSolver {
         private Incumbent best;
         private OptionalLong bound = OptionalLong.empty();
         private boolean optimal;
+        private boolean qualityPhaseSkipped;
+        private String limitReason;
 
         private Run(Problem problem, SolveParams params, ProgressListener progress) {
             // M5 optimizes S1-S4. A baseline affects the validator's S5 score, so omit it for this run.

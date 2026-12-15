@@ -3,8 +3,10 @@ package ru.vk.itmo.scheduler.slotwise.solver.cpsat;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import ru.vk.itmo.scheduler.slotwise.datagen.DatasetGenerator;
 import ru.vk.itmo.scheduler.slotwise.datagen.DatasetProfile;
+import ru.vk.itmo.scheduler.slotwise.datagen.benchmark.ExternalBenchmark;
 import ru.vk.itmo.scheduler.slotwise.domain.Problem;
 import ru.vk.itmo.scheduler.slotwise.domain.solver.ProgressListener;
 import ru.vk.itmo.scheduler.slotwise.domain.solver.SolveParams;
@@ -48,6 +50,20 @@ class CpsatDatasetTests {
     void returnsAValidScheduleForTheSeededDataset(DatasetProfile profile, int timeLimitSeconds) {
         Problem problem = DatasetGenerator.problem(profile, SEED);
         SolveParams params = new SolveParams(Duration.ofSeconds(timeLimitSeconds), SEED);
+
+        SolveResult result = new CpsatSolver().solve(problem, params, ProgressListener.NONE);
+        Validation validation = ScheduleValidator.validate(problem, result.assignments());
+
+        assertThat(result.assignments()).isNotEmpty();
+        assertThat(validation.violations()).isEmpty();
+        assertThat(result.score()).contains(validation.score());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ExternalBenchmark.class, names = {"CBCTT_COMP01", "EXAM_SET12", "TDTT_TOY"})
+    void solvesBundledExternalBenchmarksWithoutHardViolations(ExternalBenchmark benchmark) {
+        Problem problem = benchmark.load();
+        SolveParams params = new SolveParams(Duration.ofSeconds(5), SEED);
 
         SolveResult result = new CpsatSolver().solve(problem, params, ProgressListener.NONE);
         Validation validation = ScheduleValidator.validate(problem, result.assignments());
