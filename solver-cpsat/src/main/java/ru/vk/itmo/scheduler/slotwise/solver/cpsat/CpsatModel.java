@@ -55,8 +55,8 @@ final class CpsatModel {
             problem.pinned(event.id()).ifPresent(pin -> pin(placement, pin));
         }
 
-        roomIntervals.values().forEach(model::addNoOverlap);
-        personIntervals.values().forEach(model::addNoOverlap);
+        roomIntervals.values().stream().filter(list -> list.size() > 1).forEach(model::addNoOverlap);
+        personIntervals.values().stream().filter(list -> list.size() > 1).forEach(model::addNoOverlap);
         addRoomChangeBuffer(checkpoint);
 
         for (Dependency dependency : problem.dependencies()) {
@@ -153,9 +153,9 @@ final class CpsatModel {
     }
 
     private void attend(Placement placement, long id, Literal present, BitSet starts) {
-        byPerson.computeIfAbsent(id, ignored -> new ArrayList<>()).add(new Attendance(placement, present, starts));
-        personIntervals.computeIfAbsent(id, ignored -> new ArrayList<>())
-                .add(placement.interval(present, "person"));
+        IntervalVar interval = placement.interval(present, "person");
+        byPerson.computeIfAbsent(id, ignored -> new ArrayList<>()).add(new Attendance(placement, present, starts, interval));
+        personIntervals.computeIfAbsent(id, ignored -> new ArrayList<>()).add(interval);
     }
 
     private void addDays(Placement placement) {
@@ -176,9 +176,86 @@ final class CpsatModel {
 
     private void addRoomChangeBuffer(Runnable checkpoint) {
         int buffer = problem.roomChangeBuffer();
-        if (buffer == 0) {
+        if (buffer == 0 || roomCodes.size() < 2) {
             return;
         }
+        boolean allAtLeastBuffer = events.values().stream()
+                .filter(p -> p.physical() && !p.rooms.isEmpty())
+                .allMatch(p -> p.event.duration() >= buffer);
+        if (allAtLeastBuffer) {
+            addRoomChangeBuffer2D(buffer, checkpoint);
+        } else {
+            addRoomChangeBufferPairwise(buffer, checkpoint);
+        }
+    }
+
+    /**
+     * Linear-size exact encoding of H2 room-change buffer using {@code NoOverlap2D}:
+     * each physical attendance occupies {@code [start, end) x [room, room+1)} and reserves
+     * {@code [end, end+buffer)} on all other rooms {@code [1, room)} and {@code [room+1, R+1)}.
+     * Valid whenever every physical event has {@code duration >= buffer}, so two back-to-back
+     * events in the same room never have overlapping buffer intervals.
+     */
+    private void addRoomChangeBuffer2D(int buffer, Runnable checkpoint) {
+        Map<Placement, RoomBands> bandsByEvent = new LinkedHashMap<>();
+        int maxRoomCode = roomCodes.size();
+        for (List<Attendance> attended : byPerson.values()) {
+            checkpoint.run();
+            List<Attendance> physical = attended.stream()
+                    .filter(a -> a.placement.physical() && !a.starts.isEmpty() && !a.placement.rooms.isEmpty())
+                    .toList();
+            if (physical.size() < 2 || allSameSingleRoom(physical)) {
+                continue;
+            }
+            var noOverlap2D = model.addNoOverlap2D();
+            for (Attendance attendance : physical) {
+                Placement placement = attendance.placement;
+                RoomBands bands = bandsByEvent.computeIfAbsent(placement, p -> roomBands(p, maxRoomCode));
+                IntervalVar xBuffer = model.newOptionalFixedSizeIntervalVar(
+                        placement.end(), buffer, attendance.present, "buffer_" + placement.event.id());
+                noOverlap2D.addRectangle(attendance.interval, bands.core);
+                noOverlap2D.addRectangle(xBuffer, bands.left);
+                noOverlap2D.addRectangle(xBuffer, bands.right);
+            }
+        }
+    }
+
+    private RoomBands roomBands(Placement placement, int maxRoomCode) {
+        String key = Long.toString(placement.event.id());
+        IntervalVar core = model.newFixedSizeIntervalVar(placement.roomCode, 1, "y_core_" + key);
+
+        IntVar leftSize = model.newIntVar(0, maxRoomCode - 1, "y_left_size_" + key);
+        model.addEquality(leftSize, LinearExpr.affine(placement.roomCode, 1, -1)).onlyEnforceIf(placement.assigned);
+        model.addEquality(leftSize, 0).onlyEnforceIf(placement.assigned.not());
+        IntVar leftEnd = model.newIntVar(1, maxRoomCode, "y_left_end_" + key);
+        model.addEquality(leftEnd, LinearExpr.affine(leftSize, 1, 1));
+        IntervalVar left = model.newIntervalVar(model.newConstant(1), leftSize, leftEnd, "y_left_" + key);
+
+        IntVar rightStart = model.newIntVar(2, maxRoomCode + 1, "y_right_start_" + key);
+        model.addEquality(rightStart, LinearExpr.affine(placement.roomCode, 1, 1)).onlyEnforceIf(placement.assigned);
+        model.addEquality(rightStart, maxRoomCode + 1).onlyEnforceIf(placement.assigned.not());
+        IntVar rightSize = model.newIntVar(0, maxRoomCode - 1, "y_right_size_" + key);
+        model.addEquality(rightSize, LinearExpr.affine(placement.roomCode, -1, maxRoomCode)).onlyEnforceIf(placement.assigned);
+        model.addEquality(rightSize, 0).onlyEnforceIf(placement.assigned.not());
+        IntervalVar right = model.newIntervalVar(rightStart, rightSize, model.newConstant(maxRoomCode + 1), "y_right_" + key);
+
+        return new RoomBands(core, left, right);
+    }
+
+    private static boolean allSameSingleRoom(List<Attendance> physical) {
+        var firstRooms = physical.getFirst().placement.rooms.keySet();
+        if (firstRooms.size() != 1) {
+            return false;
+        }
+        for (int i = 1; i < physical.size(); i++) {
+            if (!physical.get(i).placement.rooms.keySet().equals(firstRooms)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void addRoomChangeBufferPairwise(int buffer, Runnable checkpoint) {
         Map<EventPair, Travel> pairs = new LinkedHashMap<>();
         for (List<Attendance> attended : byPerson.values()) {
             checkpoint.run();
@@ -378,7 +455,10 @@ final class CpsatModel {
         }
     }
 
-    record Attendance(Placement placement, Literal present, BitSet starts) {
+    record Attendance(Placement placement, Literal present, BitSet starts, IntervalVar interval) {
+    }
+
+    private record RoomBands(IntervalVar core, IntervalVar left, IntervalVar right) {
     }
 
     private record EventPair(Placement first, Placement second) {

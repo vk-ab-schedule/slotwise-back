@@ -106,6 +106,15 @@ public class ProblemLoader {
                 join slotwise.session_participant p
                   on p.planning_session_id = b.planning_session_id and p.account_id = b.account_id
                 where b.planning_session_id = :session and p.response_status = 'SUBMITTED'
+                union all
+                select applied.account_id, lower(period), upper(period), 'CRITICAL'
+                from (
+                    select i.account_id, unnest(range_agg(tstzrange(i.starts_at, i.ends_at))) as period
+                    from slotwise.applied_change_request_interval i
+                    join slotwise.session_participant p using (planning_session_id, account_id)
+                    where i.planning_session_id = :session and p.response_status = 'NOT_RESPONDED'
+                    group by i.account_id
+                ) applied
                 """, params, rs -> {
             long person = rs.getLong(1);
             var kind = Person.Busy.Kind.valueOf(rs.getString(4));

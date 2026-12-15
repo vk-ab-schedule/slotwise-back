@@ -5,6 +5,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import ru.vk.itmo.scheduler.slotwise.datagen.DatasetGenerator;
 import ru.vk.itmo.scheduler.slotwise.datagen.DatasetProfile;
+import ru.vk.itmo.scheduler.slotwise.datagen.benchmark.ExternalBenchmark;
 import ru.vk.itmo.scheduler.slotwise.domain.Assignment;
 import ru.vk.itmo.scheduler.slotwise.domain.Event;
 import ru.vk.itmo.scheduler.slotwise.domain.Person;
@@ -96,5 +97,17 @@ class GreedySolverTests {
         var cheaperMove = problem.toBuilder().weights(new Weights(1, 1, 1, 15, 5)).build();
         var moved = solver.solve(cheaperMove, params, ProgressListener.NONE);
         assertThat(moved.assignments()).containsExactly(new Assignment(1, 2, 1, List.of()));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ExternalBenchmark.class, names = {"CBCTT_COMP01", "EXAM_SET12", "TDTT_TOY"})
+    void solvesBundledExternalBenchmarksWithoutHardViolations(ExternalBenchmark benchmark) {
+        var problem = benchmark.load();
+        var result = solver.solve(problem, params, ProgressListener.NONE);
+        var validation = ScheduleValidator.validate(problem, result.assignments());
+
+        assertThat(validation.violations()).isEmpty();
+        assertThat(result.score()).contains(validation.score());
+        assertThat(result.assignments()).hasSizeGreaterThan(problem.events().size() / 2);
     }
 }
