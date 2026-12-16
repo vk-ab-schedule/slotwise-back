@@ -4,7 +4,7 @@ on:
   push:
     branches:
       - main
-      - 'sprint/**'
+      - 'sprint/*'
   pull_request:
   workflow_dispatch:
 
@@ -74,7 +74,7 @@ jobs:
           retention-days: 3
           if-no-files-found: error
       - name: Save tested release files
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == format('refs/heads/{0}', vars.ACTIVE_SPRINT || 'sprint/3'))
+        if: github.event_name == 'push' && github.ref_protected
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-files
@@ -109,7 +109,7 @@ jobs:
 
   release:
     needs: build
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == format('refs/heads/{0}', vars.ACTIVE_SPRINT || 'sprint/3'))
+    if: github.event_name == 'push' && github.ref_protected
     permissions:
       contents: read
       packages: write

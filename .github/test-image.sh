@@ -6,7 +6,7 @@ if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
   [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]
   prefix="pr-$PR_NUMBER"
 else
-  [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_NAME" =~ ^(main|sprint/[0-9]+)$ ]]
+  [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_NAME" =~ ^(main|sprint/[A-Za-z0-9._-]{1,108})$ ]]
   prefix=${GITHUB_REF_NAME//\//-}
 fi
 tag="$image:$prefix-${GITHUB_SHA:0:12}"
