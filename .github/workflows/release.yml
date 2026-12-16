@@ -55,7 +55,7 @@ jobs:
 
   dispatch:
     needs: publish
-    if: vars.DEPLOY_APP_CLIENT_ID != ''
+    if: vars.SLOTWISE_DEPLOY_CLIENT_ID != ''
     runs-on: ubuntu-24.04
     environment: release
     permissions: {}
@@ -63,7 +63,7 @@ jobs:
       - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: app
         with:
-          client-id: ${{ vars.DEPLOY_APP_CLIENT_ID }}
+          client-id: ${{ vars.SLOTWISE_DEPLOY_CLIENT_ID }}
           private-key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
           owner: vk-ab-schedule
           repositories: slotwise-infra
@@ -73,6 +73,6 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           DIGEST: ${{ needs.publish.outputs.digest }}
         run: |
-          gh workflow run deploy.yml --repo vk-ab-schedule/slotwise-infra --ref main \
-            -f component=backend -f source="$GITHUB_REF_NAME" \
-            -f commit_sha="$GITHUB_SHA" -f image_digest="$DIGEST"
+          gh api --method POST repos/vk-ab-schedule/slotwise-infra/actions/workflows/deploy.yml/dispatches \
+            -f ref="$GITHUB_REF_NAME" -f 'inputs[component]'=backend -f 'inputs[source]'="$GITHUB_REF_NAME" \
+            -f 'inputs[commit_sha]'="$GITHUB_SHA" -f 'inputs[image_digest]'="$DIGEST"
