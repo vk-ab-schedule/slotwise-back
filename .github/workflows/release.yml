@@ -1,0 +1,78 @@
+name: Publish backend
+on:
+  workflow_call:
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: app/build/libs
+      - name: Build and smoke-test release image
+        id: image
+        run: bash .github/test-image.sh
+      - name: Publish tested image
+        id: push
+        env:
+          TAG: ${{ steps.image.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$TAG"
+          ref=$(docker inspect --type=image --format '{{index .RepoDigests 0}}' "$TAG")
+          [[ "$ref" =~ @sha256:[0-9a-f]{64}$ ]]
+          echo "digest=${ref##*@}" >> "$GITHUB_OUTPUT"
+          echo "Published ${ref}" >> "$GITHUB_STEP_SUMMARY"
+      - name: Sign image provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ghcr.io/vk-ab-schedule/slotwise-back
+          subject-digest: ${{ steps.push.outputs.digest }}
+          create-storage-record: false
+
+      - name: Advance branch alias only for the current head
+        env:
+          TAG: ${{ steps.image.outputs.tag }}
+          ALIAS: ${{ steps.image.outputs.alias }}
+        run: |
+          head=$(git ls-remote --exit-code origin "$GITHUB_REF" | cut -f1)
+          if [[ "$head" == "$GITHUB_SHA" ]]; then
+            docker tag "$TAG" "$ALIAS"
+            docker push "$ALIAS"
+          fi
+
+  dispatch:
+    needs: publish
+    if: vars.DEPLOY_APP_CLIENT_ID != ''
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions: {}
+    steps:
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app
+        with:
+          client-id: ${{ vars.DEPLOY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
+          owner: vk-ab-schedule
+          repositories: slotwise-infra
+          permission-actions: write
+      - name: Request deployment in slotwise-infra
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        run: |
+          gh workflow run deploy.yml --repo vk-ab-schedule/slotwise-infra --ref main \
+            -f component=backend -f source="$GITHUB_REF_NAME" \
+            -f commit_sha="$GITHUB_SHA" -f image_digest="$DIGEST"
