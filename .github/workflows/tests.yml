@@ -4,7 +4,7 @@ on:
   push:
     branches:
       - main
-      - 'sprint/**'
+      - 'sprint/*'
   pull_request:
   workflow_dispatch:
 
@@ -74,7 +74,7 @@ jobs:
           retention-days: 3
           if-no-files-found: error
       - name: Save tested release files
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == format('refs/heads/{0}', vars.ACTIVE_SPRINT || 'sprint/3'))
+        if: github.event_name == 'push' && github.ref_protected
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-files
@@ -109,10 +109,35 @@ jobs:
 
   release:
     needs: build
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == format('refs/heads/{0}', vars.ACTIVE_SPRINT || 'sprint/3'))
+    if: github.event_name == 'push' && github.ref_protected
     permissions:
       contents: read
       packages: write
       attestations: write
       id-token: write
     uses: ./.github/workflows/release.yml
+
+  dispatch:
+    needs: release
+    if: vars.SLOTWISE_DEPLOY_CLIENT_ID != ''
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions: {}
+    steps:
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: app
+        with:
+          client-id: ${{ vars.SLOTWISE_DEPLOY_CLIENT_ID }}
+          private-key: ${{ secrets.DEPLOY_APP_PRIVATE_KEY }}
+          owner: vk-ab-schedule
+          repositories: slotwise-infra
+          permission-actions: write
+      - name: Request deployment in slotwise-infra
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          INFRA_REF: ${{ vars.INFRA_REF || 'main' }}
+          DIGEST: ${{ needs.release.outputs.digest }}
+        run: |
+          gh api --method POST repos/vk-ab-schedule/slotwise-infra/actions/workflows/deploy.yml/dispatches \
+            -f ref="$INFRA_REF" -f 'inputs[component]'=backend -f 'inputs[source]'="$GITHUB_REF_NAME" \
+            -f 'inputs[commit_sha]'="$GITHUB_SHA" -f 'inputs[image_digest]'="$DIGEST"
