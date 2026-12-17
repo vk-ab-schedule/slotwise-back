@@ -74,7 +74,31 @@ for (dataset, seed, limit), group in groups.items():
     cells = [value(group[solver], scored[solver]) if solver in group else "—" for solver in solvers]
     out.append(f"| {dataset} | {seed} | {limit} | " + " | ".join(cells) + f" | {winner} |")
 
-csv_path.with_name("quality.md").write_text("\n".join(out) + "\n", encoding="utf-8")
+
+def summary_rows():
+    samples = defaultdict(list)
+    for row in rows:
+        samples[row["dataset"], int(row["limit_seconds"]), row["solver"]].append(row)
+
+    summary = [
+        "## Медианы по запускам с допустимым решением",
+        "",
+        "Показатели рассчитаны отдельно. Для сравнения (U, P) используйте строки с одинаковым seed ниже.",
+        "Gap — разность P и нижней границы. В скобках указано число известных границ.",
+        "",
+        "| Набор | Лимит, с | Солвер | Решений / запусков | Время, мс | U | P | Gap |",
+        "| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for (dataset, limit, solver), runs in samples.items():
+        valid = [r for r in runs if score(r) is not None and r["hard_violations"] == "0"]
+        gaps = [int(r["penalty_gap"]) for r in valid if r.get("penalty_gap")]
+        gap = f"{median(gaps):g} ({len(gaps)})" if gaps else "—"
+        metrics = " | ".join(
+            f"{median(float(r[field]) for r in valid):.2f}" if valid else "—"
+            for field in ("wall_ms", "U", "P")
+        )
+        summary.append(f"| {dataset} | {limit} | {solver} | {len(valid)}/{len(runs)} | {metrics} | {gap} |")
+    return summary
 
 
 def draw_runtime():
@@ -169,6 +193,9 @@ def draw_runtime():
     for ext in ("png", "svg"):
         fig.savefig(csv_path.with_name(f"runtime.{ext}"), dpi=180)
 
+
+out[2:2] = [*summary_rows(), "", "## Результаты по seed", ""]
+csv_path.with_name("quality.md").write_text("\n".join(out) + "\n", encoding="utf-8")
 
 if not args.table_only:
     draw_runtime()
