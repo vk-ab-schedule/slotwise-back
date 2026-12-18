@@ -23,11 +23,15 @@ def is_no_phase2(row):
 
 
 def score(row):
-    return (int(row["U"]), int(row["P"])) if row["U"] and row["P"] else None
+    if not row["U"] or not row["P"] or row["hard_violations"] != "0":
+        return None
+    return int(row["U"]), int(row["P"])
 
 
 def value(row, item):
     if item is None:
+        if row["hard_violations"] not in ("", "0"):
+            return "Нарушены жёсткие ограничения"
         return row["status"]
     if is_no_phase2(row):
         return f"{item[0]}, {item[1]} (без 2-го этапа)"
@@ -36,7 +40,11 @@ def value(row, item):
 
 groups = defaultdict(dict)
 for row in rows:
-    groups[row["dataset"], int(row["seed"]), int(row["limit_seconds"])][row["solver"]] = row
+    dataset, seed, limit, solver = row["dataset"], int(row["seed"]), int(row["limit_seconds"]), row["solver"]
+    group = groups[dataset, seed, limit]
+    if solver in group:
+        parser.error(f"Повторный прогон: dataset={dataset}, seed={seed}, limit_seconds={limit}, solver={solver}")
+    group[solver] = row
 
 header = "| Набор | Seed | Лимит, с | " + " | ".join(f"{solver} (U, P)" for solver in solvers) + " | Лучший результат |"
 separator = "| --- | ---: | ---: | " + " | ".join("---:" for _ in solvers) + " | --- |"
@@ -74,7 +82,31 @@ for (dataset, seed, limit), group in groups.items():
     cells = [value(group[solver], scored[solver]) if solver in group else "—" for solver in solvers]
     out.append(f"| {dataset} | {seed} | {limit} | " + " | ".join(cells) + f" | {winner} |")
 
-csv_path.with_name("quality.md").write_text("\n".join(out) + "\n", encoding="utf-8")
+
+def summary_rows():
+    samples = defaultdict(list)
+    for row in rows:
+        samples[row["dataset"], int(row["limit_seconds"]), row["solver"]].append(row)
+
+    summary = [
+        "## Медианы по запускам с допустимым решением",
+        "",
+        "Показатели рассчитаны отдельно. Для сравнения (U, P) используйте строки с одинаковым seed ниже.",
+        "Gap — разность P и нижней границы. В скобках указано число известных границ.",
+        "",
+        "| Набор | Лимит, с | Солвер | Решений / запусков | Время, мс | U | P | Gap |",
+        "| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for (dataset, limit, solver), runs in samples.items():
+        valid = [r for r in runs if score(r) is not None]
+        gaps = [int(r["penalty_gap"]) for r in valid if r.get("penalty_gap")]
+        gap = f"{median(gaps):g} ({len(gaps)})" if gaps else "—"
+        metrics = " | ".join(
+            f"{median(float(r[field]) for r in valid):.2f}" if valid else "—"
+            for field in ("wall_ms", "U", "P")
+        )
+        summary.append(f"| {dataset} | {limit} | {solver} | {len(valid)}/{len(runs)} | {metrics} | {gap} |")
+    return summary
 
 
 def draw_runtime():
@@ -98,7 +130,7 @@ def draw_runtime():
         event_counts[dataset] = int(row["events"])
         key = (int(row["limit_seconds"]), dataset, row["solver"])
         seconds = float(row["wall_ms"]) / 1_000
-        if row["status"].startswith("ERROR") or row["status"] == "NO_SOLUTION":
+        if score(row) is None:
             errors[key].append(seconds)
         elif is_no_phase2(row):
             partial_phase[key].append(seconds)
@@ -169,6 +201,9 @@ def draw_runtime():
     for ext in ("png", "svg"):
         fig.savefig(csv_path.with_name(f"runtime.{ext}"), dpi=180)
 
+
+out[2:2] = [*summary_rows(), "", "## Результаты по seed", ""]
+csv_path.with_name("quality.md").write_text("\n".join(out) + "\n", encoding="utf-8")
 
 if not args.table_only:
     draw_runtime()

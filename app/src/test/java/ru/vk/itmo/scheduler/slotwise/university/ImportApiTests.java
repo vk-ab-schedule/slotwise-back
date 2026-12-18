@@ -49,6 +49,21 @@ class ImportApiTests {
     private PasswordEncoder passwordEncoder;
 
     @Test
+    void importsExtraLargeDemoCatalog() throws Exception {
+        long before = count("account");
+        mvc.perform(post("/api/admin/demo-data").with(user("admin").roles("ADMIN")).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON).content("""
+                                {"dataset":"XL","seed":42}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.applied").value(true))
+                .andExpect(jsonPath("$.result.summary.rejected").value(0))
+                .andExpect(jsonPath("$.result.sections.groups.created").value(60))
+                .andExpect(jsonPath("$.result.sections.supervision.created").value(760));
+        assertThat(count("account")).isEqualTo(before + 1651);
+    }
+
+    @Test
     void previewsAndImportsTheSameSmallDatasetWithoutDuplicates() throws Exception {
         UniversityData data = DatasetGenerator.university(DatasetProfile.S, 42);
         String body = importBody(data);
