@@ -8,9 +8,10 @@ if [[ ! -s "$csv" ]]; then
     exit 1
 fi
 
-python="$bundle/.venv/bin/python"
+venv="${SLOTWISE_PLOT_VENV:-$bundle/.venv}"
+python="$venv/bin/python"
 if [[ ! -x "$python" ]]; then
-    python3 -m venv "$bundle/.venv"
+    python3 -m venv "$venv"
 fi
 if ! "$python" -m pip show matplotlib >/dev/null 2>&1; then
     "$python" -m pip install matplotlib==3.10.9
