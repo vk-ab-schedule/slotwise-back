@@ -171,7 +171,7 @@ class UniversityContractTests extends ApiContractTestBase {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"S", "M", "L", "TIGHT"})
+    @ValueSource(strings = {"S", "M", "L", "XL", "TIGHT"})
     void demoDatasetsUseAnExplicitSeed(String dataset) throws Exception {
         mvc.perform(post("/api/admin/demo-data").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"dataset\":\"" + dataset + "\",\"seed\":0}"))

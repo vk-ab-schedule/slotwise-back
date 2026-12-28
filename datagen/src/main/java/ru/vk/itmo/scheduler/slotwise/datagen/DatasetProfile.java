@@ -18,6 +18,7 @@ public enum DatasetProfile {
     S(10, 3, 3, 2, 1, 13, false),
     M(30, 6, 5, 6, 2, 63, false),
     L(50, 10, 10, 10, 3, 220, false),
+    XL(150, 30, 15, 60, 4, 760, false),
     /** Same size as M, with more classes and personal busy time. */
     TIGHT(30, 6, 5, 6, 2, 63, true);
 

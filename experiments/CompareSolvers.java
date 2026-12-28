@@ -47,7 +47,7 @@ public final class CompareSolvers {
                 Runtime.getRuntime().availableProcessors());
         int round = 0;
         try (var csv = new PrintWriter(Files.newBufferedWriter(Path.of(args[0])))) {
-            csv.println("dataset,events,seed,limit_seconds,solver,wall_ms,status,assigned,U,P,hard_violations,best_bound,teacher_gaps_hours,commission_load_range_hours,commission_load_stddev_hours");
+            csv.println("dataset,events,seed,limit_seconds,solver,wall_ms,status,assigned,U,P,hard_violations,best_bound,teacher_gaps_hours,commission_load_range_hours,commission_load_stddev_hours,penalty_gap");
             for (var dataset : datasets) {
                 for (String seedText : args[1].split(",")) {
                     long seed = Long.parseLong(seedText.trim());
@@ -137,7 +137,7 @@ public final class CompareSolvers {
                 cause = cause.getCause();
             }
             String status = cause instanceof OutOfMemoryError ? "ERROR_OOM" : "ERROR";
-            csv.printf(Locale.ROOT, "%s,%d,%d,%d,%s,%.3f,%s,,,,,,,,%n",
+            csv.printf(Locale.ROOT, "%s,%d,%d,%d,%s,%.3f,%s,,,,,,,,,%n",
                     dataset, problem.events().size(), seed, limit, solver.name(), elapsed, status);
             csv.flush();
             System.out.printf(Locale.ROOT, "%-13s %2ds %-8s %9.3f ms  %s%n",
@@ -149,18 +149,20 @@ public final class CompareSolvers {
         String status = qualityPhaseSkipped && result.status() == SolveStatus.FEASIBLE
                 ? "FEASIBLE_NO_PHASE2" : result.status().name();
         if (result.score().isEmpty()) {
-            csv.printf(Locale.ROOT, "%s,%d,%d,%d,%s,%.3f,%s,,,,,,,,%n",
+            csv.printf(Locale.ROOT, "%s,%d,%d,%d,%s,%.3f,%s,,,,,,,,,%n",
                     dataset, problem.events().size(), seed, limit, solver.name(), milliseconds, status);
         } else {
             var validation = ScheduleValidator.validate(problem, result.assignments());
             var score = validation.score();
             var raw = validation.rawPenalties();
             String bound = result.penaltyBound().isPresent() ? Long.toString(result.penaltyBound().getAsLong()) : "";
-            csv.printf(Locale.ROOT, "%s,%d,%d,%d,%s,%.3f,%s,%d,%d,%d,%d,%s,%.4f,%.4f,%.4f%n",
+            csv.printf(Locale.ROOT, "%s,%d,%d,%d,%s,%.3f,%s,%d,%d,%d,%d,%s,%.4f,%.4f,%.4f,%s%n",
                     dataset, problem.events().size(), seed, limit, solver.name(), milliseconds, status,
                     result.assignments().size(), score.unassigned(), score.penalty(), validation.violations().size(), bound,
                     raw.getOrDefault(SoftConstraint.S1, 0L) / 60.0,
-                    raw.getOrDefault(SoftConstraint.S2, 0L) / 60.0, validation.commissionLoadStdDevMinutes() / 60.0);
+                    raw.getOrDefault(SoftConstraint.S2, 0L) / 60.0, validation.commissionLoadStdDevMinutes() / 60.0,
+                    result.penaltyBound().isPresent()
+                            ? Long.toString(score.penalty() - result.penaltyBound().getAsLong()) : "");
             if (!validation.feasible() || !result.score().orElseThrow().equals(score)) {
                 throw new IllegalStateException("Result did not match the shared validator: " + solver.name());
             }
